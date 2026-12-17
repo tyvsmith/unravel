@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<ExitCode> {
             check,
         } => {
             if check {
-                ValidatedConfig::new(Settings::load(&config)?)?;
+                ValidatedConfig::new(Settings::load(&config)?, &instance)?;
                 return Ok(ExitCode::SUCCESS);
             }
             (instance, config)
@@ -62,7 +62,7 @@ fn main() -> anyhow::Result<ExitCode> {
         ::log::set_max_level(::log::Level::from(settings.output.log_level).to_level_filter());
         warn_platform_limitations();
 
-        App::prepare(ValidatedConfig::new(settings)?, &instance)
+        App::prepare(ValidatedConfig::new(settings, &instance)?)
             .await?
             .run()
             .await

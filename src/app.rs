@@ -15,7 +15,7 @@ use crate::measurement::{
 use crate::metrics::{Metric, Metrics, MetricsSender};
 use crate::platform::{Platform, PlatformOps};
 use crate::reflector_manager::{self, ReflectorManager};
-use crate::runtime::{Direction, Runtime, Shapers};
+use crate::runtime::{Direction, Runtime, Shapers, status_file::StatusFile};
 use crate::settings::Settings;
 use ::log::{error, info};
 use anyhow::Context;
@@ -37,6 +37,7 @@ struct PreparedWorkers {
     manager: ReflectorManager,
     law: Box<dyn Law>,
     law_ctx: LawContext,
+    status_file: Option<StatusFile>,
     #[cfg(all(feature = "ubus", unix))]
     status: Option<crate::status::Status>,
 }
@@ -53,7 +54,8 @@ pub(crate) struct App {
 }
 
 /// Configuration shared by daemon startup and the configuration-only CLI check.
-pub(crate) struct ValidatedConfig {
+pub(crate) struct ValidatedConfig<'a> {
+    instance: &'a str,
     settings: Settings,
     inventory: Vec<crate::measurement::model::MeasurementTarget>,
     law: Box<dyn Law>,
@@ -61,9 +63,19 @@ pub(crate) struct ValidatedConfig {
     records: Option<mpsc::Receiver<diagnostics::DiagnosticRecord>>,
 }
 
-impl ValidatedConfig {
-    pub(crate) fn new(mut settings: Settings) -> anyhow::Result<Self> {
+impl<'a> ValidatedConfig<'a> {
+    pub(crate) fn new(mut settings: Settings, instance: &'a str) -> anyhow::Result<Self> {
         settings.validate()?;
+        if settings.output.status_file {
+            anyhow::ensure!(
+                settings.dry_run || Platform::SKIP_RATE_OPERATIONS,
+                "output.status_file requires monitoring mode"
+            );
+            anyhow::ensure!(
+                instance == "unravel",
+                "output.status_file requires instance unravel"
+            );
+        }
         // Move the inventory out so settings copies do not carry the pool.
         let inventory =
             reflector_manager::inventory::build(std::mem::take(&mut settings.reflectors.entries))?;
@@ -88,6 +100,7 @@ impl ValidatedConfig {
             );
         }
         Ok(Self {
+            instance,
             settings,
             inventory,
             law,
@@ -98,8 +111,9 @@ impl ValidatedConfig {
 }
 
 impl App {
-    pub(crate) async fn prepare(config: ValidatedConfig, instance: &str) -> anyhow::Result<Self> {
+    pub(crate) async fn prepare(config: ValidatedConfig<'_>) -> anyhow::Result<Self> {
         let ValidatedConfig {
+            instance,
             settings,
             inventory,
             law,
@@ -114,6 +128,22 @@ impl App {
         let platform = Arc::new(Platform::default());
         let shapers = Shapers::discover(&platform, &settings.network).await?;
 
+        let (applied_tx, applied_rx) = watch::channel(AppliedState::default());
+        let status_file = settings
+            .output
+            .status_file
+            .then(|| {
+                let mut interval = cadence.probe.max(cadence.traffic);
+                if settings.law.name == law::LawKind::Sqma {
+                    // SQMA can evaluate less often than it samples.
+                    interval = interval.max(Duration::from_secs_f64(
+                        settings.law.sqma.min_change_interval,
+                    ));
+                }
+                StatusFile::open(applied_rx.clone(), interval)
+            })
+            .transpose()
+            .context("Preparing monitor status file")?;
         let folder = Path::new(settings.output.folder.trim()).join(instance);
         let store = LawStore::new(&folder, law.name())?;
         let csv_writer = match records {
@@ -131,7 +161,6 @@ impl App {
             active_interval: cadence.probe,
             assignments: Vec::new(),
         });
-        let (applied_tx, applied_rx) = watch::channel(AppliedState::default());
         let (measurement_stop, stop_rx) = watch::channel(false);
         let (engine_done, measurement_done) = watch::channel(false);
         let (measurement_tx, measurement_rx) = broadcast::channel(256);
@@ -214,6 +243,7 @@ impl App {
                 manager,
                 law,
                 law_ctx,
+                status_file,
                 #[cfg(all(feature = "ubus", unix))]
                 status,
             },
@@ -323,9 +353,14 @@ impl PreparedWorkers {
             manager,
             law,
             law_ctx,
+            status_file,
             #[cfg(all(feature = "ubus", unix))]
             status,
         } = self;
+        if let Some(file) = status_file {
+            let runtime = Arc::clone(&runtime);
+            workers.spawn(async move { ("monitor status file", file.run(runtime).await) });
+        }
         #[cfg(all(feature = "ubus", unix))]
         if let Some(status) = status {
             workers.spawn(async move { ("ubus status", status.run().await) });

@@ -50,3 +50,13 @@ download_max_percent = 120
 - Startup metrics and status report effective dry-run mode even when older FreeBSD configurations set `dry_run = false`.
 - Rate metrics show simulated limits in kbit/s. Traffic samples use interface RX and TX bytes. RX can include packets dropped later by the shaper.
 - SQMA and the experimental Lua law calculate rates independently of the scheduler. The bundled cake-autorate script needs explicit maxima and assumes 1500-byte packets when wire size is unavailable.
+
+## Publish monitor status
+
+For the `unravel` instance only, set `status_file = true` under `[output]`. The option defaults to false. Keep `output.folder` on persistent storage for law state and optional CSV statistics.
+
+The daemon replaces `/var/run/unravel/status.json` (root:wheel, 0600) once per second. It creates the directory with mode 0700 if absent, requires root:wheel ownership, rejects group or other write access and locks the directory for one publisher. An unsafe destination or failed write stops the monitor.
+
+Version 1 reports observed RX/TX and simulated proposals in decimal kbit/s. Each direction's proposal and signed excess delay stay null until the law reports delay. They expire together after twice the slower probe or traffic interval, bounded to 1–3 seconds. SQMA also accounts for its minimum change interval. Disabled directions, commanded and verified rates, health and unavailable samples are null. The reflector total counts active assignments, including those still starting.
+
+Read only while the service runs. Reject future timestamps, unknown sample age or a combined age above 3000 ms. Add `sample_age_ms` to the time since `timestamp_ms` (Unix milliseconds). The sequence restarts at zero per process.

@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+pub(crate) mod status_file;
+
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -75,6 +77,7 @@ pub(crate) struct Shaper {
 /// baseline, and the threshold it reacts to, if it has a single one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DelaySignal {
+    pub(crate) reported_at: Instant,
     pub(crate) delay_ms: f64,
     pub(crate) threshold_ms: Option<f64>,
 }
@@ -153,13 +156,11 @@ impl Shaper {
     }
 
     /// The rate last set, simulated in dry run, if any has been.
-    #[cfg_attr(not(all(feature = "ubus", unix)), allow(dead_code))]
     pub(crate) fn rate_kbps(&self) -> Option<f64> {
         *self.rate.borrow()
     }
 
     /// The law's delay reports so far.
-    #[cfg_attr(not(all(feature = "ubus", unix)), allow(dead_code))]
     pub(crate) fn delay(&self) -> DelayReports {
         *self.delay.borrow()
     }
@@ -167,7 +168,6 @@ impl Shaper {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TrafficRates {
-    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
     pub sampled_at: Instant,
     pub _generation: u16,
     pub rx_kbps: f64,
@@ -329,7 +329,6 @@ impl Runtime {
     }
 
     /// The latest traffic sample, if the last one succeeded.
-    #[cfg_attr(not(all(feature = "ubus", unix)), allow(dead_code))]
     pub(crate) fn traffic(&self) -> Option<TrafficRates> {
         *self.traffic_tx.borrow()
     }
@@ -365,6 +364,7 @@ impl Runtime {
         );
         shaper.delay.send_modify(|reports| {
             reports.latest = Some(DelaySignal {
+                reported_at: Instant::now(),
                 delay_ms,
                 threshold_ms,
             });
