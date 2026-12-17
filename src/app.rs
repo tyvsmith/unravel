@@ -15,7 +15,7 @@ use crate::measurement::{
 use crate::metrics::{Metric, Metrics, MetricsSender};
 use crate::platform::{Platform, PlatformOps};
 use crate::reflector_manager::{self, ReflectorManager};
-use crate::runtime::{Direction, Runtime};
+use crate::runtime::{Direction, Runtime, Shapers};
 use crate::settings::Settings;
 use ::log::{error, info};
 use anyhow::Context;
@@ -106,20 +106,13 @@ impl App {
             cadence,
             records,
         } = config;
-        if settings.dry_run {
-            info!("*** MONITORING MODE ACTIVE — qdisc rates will NOT be changed ***");
+        let dry_run = settings.dry_run || Platform::SKIP_RATE_OPERATIONS;
+        if dry_run {
+            info!("Monitoring mode active. Shaper rates are simulated.");
         }
 
         let platform = Arc::new(Platform::default());
-        for interface in [
-            settings.network.download_interface(),
-            settings.network.upload_interface(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            platform.validate_shaper(interface).await?;
-        }
+        let shapers = Shapers::discover(&platform, &settings.network).await?;
 
         let folder = Path::new(settings.output.folder.trim()).join(instance);
         let store = LawStore::new(&folder, law.name())?;
@@ -166,16 +159,14 @@ impl App {
             (MetricsSender::disabled(), None)
         };
 
-        let runtime = Arc::new(
-            Runtime::new(
-                platform,
-                settings.clone(),
-                cadence.traffic,
-                traffic_tx,
-                metrics.clone(),
-            )
-            .await?,
-        );
+        let runtime = Arc::new(Runtime::new(
+            platform,
+            shapers,
+            dry_run,
+            cadence.traffic,
+            traffic_tx,
+            metrics.clone(),
+        ));
 
         let engine = MeasurementEngine::new(
             &settings.network,
@@ -203,7 +194,7 @@ impl App {
             status_measurements,
             instance,
             settings.law.name.as_str(),
-            settings.dry_run,
+            dry_run,
         );
         let manager = ReflectorManager::new(
             inventory,
@@ -229,7 +220,7 @@ impl App {
             exporter,
             csv_writer,
             metrics,
-            dry_run: settings.dry_run,
+            dry_run,
             measurement_stop,
             measurement_done,
         })
@@ -272,7 +263,7 @@ impl App {
             signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| ()),
             signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| ()),
             result = async {
-                restore_required = true;
+                restore_required = !Platform::SKIP_RATE_OPERATIONS;
                 for direction in [Direction::Download, Direction::Upload] {
                     let Some(shaper) = runtime.shaper(direction) else {
                         continue;

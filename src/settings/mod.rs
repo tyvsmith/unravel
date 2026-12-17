@@ -7,6 +7,7 @@ use crate::measurement::model::MeasurementTarget;
 use anyhow::Context;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
 use std::path::Path;
 mod validation;
 
@@ -151,6 +152,18 @@ pub(crate) struct NetworkSettings {
     pub(crate) download_interface: String,
     #[garde(custom(rules::nonblank))]
     pub(crate) upload_interface: String,
+
+    /// Existing FreeBSD dummynet pipe ID for download.
+    #[schemars(range(max = 65535))]
+    pub(crate) download_pipe: Option<NonZeroU16>,
+    /// Existing FreeBSD dummynet pipe ID for upload.
+    #[schemars(range(max = 65535))]
+    pub(crate) upload_pipe: Option<NonZeroU16>,
+    /// Reserved for FreeBSD rate control. Only false is supported.
+    #[serde(default)]
+    #[schemars(extend("const" = false))]
+    pub(crate) dummynet_control: bool,
+
     #[serde(default)]
     #[garde(if(cond = self.download_interface().is_some(), range(min = 1.0)))]
     pub(crate) download_base_kbits: f64,

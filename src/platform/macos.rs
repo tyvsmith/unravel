@@ -12,7 +12,7 @@ use log::debug;
 use log::warn;
 use thiserror::Error;
 
-use crate::platform::{InterfaceStats, PlatformOps};
+use crate::platform::{InterfaceStats, PlatformOps, ShaperTarget};
 
 const ROUTE_MESSAGE_PREFIX_LEN: usize = size_of::<libc::c_ushort>() + 2;
 const SYSCTL_FETCH_ATTEMPTS: usize = 3;
@@ -68,22 +68,25 @@ impl PlatformOps for Platform {
 
     async fn set_rate(
         &self,
-        interface: &str,
+        target: &ShaperTarget,
         bandwidth_kbit: u64,
         dry_run: bool,
     ) -> Result<(), Self::ShaperError> {
         debug!(
             "Ignoring traffic-control rate request of {} kbit/s for interface {} (dry_run={})",
-            bandwidth_kbit, interface, dry_run
+            bandwidth_kbit, target.interface, dry_run
         );
         Ok(())
     }
 
-    async fn validate_shaper(&self, _interface: &str) -> Result<(), Self::ShaperError> {
+    async fn validate_shaper(&self, _target: &ShaperTarget) -> Result<(), Self::ShaperError> {
         Ok(())
     }
 
-    async fn wire_packet_bytes(&self, _interface: &str) -> Result<Option<u32>, Self::ShaperError> {
+    async fn wire_packet_bytes(
+        &self,
+        _target: &ShaperTarget,
+    ) -> Result<Option<u32>, Self::ShaperError> {
         Ok(None)
     }
 }

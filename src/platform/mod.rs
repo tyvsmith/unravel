@@ -2,6 +2,16 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::runtime::Direction;
+use std::num::NonZeroU16;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ShaperTarget {
+    pub(crate) direction: Direction,
+    pub(crate) interface: String,
+    pub(crate) pipe: Option<NonZeroU16>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct InterfaceStats {
     pub(crate) rx_bytes: u64,
@@ -9,18 +19,23 @@ pub(crate) struct InterfaceStats {
 }
 
 pub(crate) trait PlatformOps {
+    const SKIP_RATE_OPERATIONS: bool = false;
+
     type StatsError: std::error::Error;
     type ShaperError: std::error::Error;
 
     async fn read_stats(&self, interface: &str) -> Result<InterfaceStats, Self::StatsError>;
 
-    async fn validate_shaper(&self, interface: &str) -> Result<(), Self::ShaperError>;
+    async fn validate_shaper(&self, target: &ShaperTarget) -> Result<(), Self::ShaperError>;
 
-    async fn wire_packet_bytes(&self, interface: &str) -> Result<Option<u32>, Self::ShaperError>;
+    async fn wire_packet_bytes(
+        &self,
+        target: &ShaperTarget,
+    ) -> Result<Option<u32>, Self::ShaperError>;
 
     async fn set_rate(
         &self,
-        interface: &str,
+        target: &ShaperTarget,
         bandwidth_kbit: u64,
         dry_run: bool,
     ) -> Result<(), Self::ShaperError>;

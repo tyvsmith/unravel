@@ -2,15 +2,14 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-use std::convert::Infallible;
 use std::ffi::CString;
 use std::io;
 use std::mem::{MaybeUninit, size_of};
 use std::ptr;
 
-use log::{debug, warn};
+use log::{info, warn};
 
-use crate::platform::{InterfaceStats, PlatformOps};
+use crate::platform::{InterfaceStats, PlatformOps, ShaperTarget};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FreeBsdInterfaceStatsError {
@@ -47,7 +46,8 @@ pub(crate) struct Platform {}
 
 impl PlatformOps for Platform {
     type StatsError = FreeBsdInterfaceStatsError;
-    type ShaperError = Infallible;
+    type ShaperError = io::Error;
+    const SKIP_RATE_OPERATIONS: bool = true;
 
     async fn read_stats(&self, interface: &str) -> Result<InterfaceStats, Self::StatsError> {
         let interface_name = CString::new(interface)
@@ -109,28 +109,35 @@ impl PlatformOps for Platform {
 
     async fn set_rate(
         &self,
-        interface: &str,
-        bandwidth_kbit: u64,
-        dry_run: bool,
+        _target: &ShaperTarget,
+        _bandwidth_kbit: u64,
+        _dry_run: bool,
     ) -> Result<(), Self::ShaperError> {
-        debug!(
-            "Ignoring traffic-control rate request of {} kbit/s for interface {} (dry_run={})",
-            bandwidth_kbit, interface, dry_run
-        );
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "dummynet control is unavailable",
+        ))
+    }
+
+    async fn validate_shaper(&self, target: &ShaperTarget) -> Result<(), Self::ShaperError> {
+        if let Some(pipe) = target.pipe {
+            info!(
+                "{} on {}: pipe {pipe} configured but not inspected",
+                target.direction.as_str(),
+                target.interface
+            );
+        }
         Ok(())
     }
 
-    async fn validate_shaper(&self, _interface: &str) -> Result<(), Self::ShaperError> {
-        Ok(())
-    }
-
-    async fn wire_packet_bytes(&self, _interface: &str) -> Result<Option<u32>, Self::ShaperError> {
+    async fn wire_packet_bytes(
+        &self,
+        _target: &ShaperTarget,
+    ) -> Result<Option<u32>, Self::ShaperError> {
         Ok(None)
     }
 }
 
 pub(crate) fn warn_platform_limitations() {
-    warn!(
-        "Traffic control is unavailable on FreeBSD; requested rate changes will be calculated but not applied."
-    );
+    warn!("FreeBSD monitoring only. Rate metrics are simulated. Dummynet pipes stay unchanged.");
 }

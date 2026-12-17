@@ -61,6 +61,10 @@ You'll find Debian, RPM and Alpine packages on [GitHub Releases](https://github.
 
 If you'd rather build it yourself, run `cargo build --release --locked` with a current stable Rust toolchain and a C compiler.
 
+## FreeBSD monitoring
+
+FreeBSD calculates rates for [configured dummynet targets](docs/freebsd.md). It leaves the shaper unchanged, even with `dry_run = false`.
+
 ## Setting your rates
 
 Use your usual SQM rates as the base rates, in kbit/s. unRAVEL can raise the shapers above those rates. If you want a ceiling, set `download_max_percent` or `upload_max_percent` to a percentage of the base rate (100 or higher). The minimum defaults to 20% of the base. To leave one direction alone, set its interface to `none`.

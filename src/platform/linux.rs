@@ -10,7 +10,7 @@ use netlink_socket2::tokio::NetlinkSocket;
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use crate::platform::{InterfaceStats, PlatformOps};
+use crate::platform::{InterfaceStats, PlatformOps, ShaperTarget};
 
 const TC_H_ROOT: u32 = 0xffff_ffff;
 // CAKE's link-layer framing (`atm`/`ptm` in tc).
@@ -139,31 +139,36 @@ impl PlatformOps for Platform {
         Err(NetlinkError::NoInterfaceStatsFound(interface.to_string()))
     }
 
-    async fn validate_shaper(&self, interface: &str) -> Result<(), Self::ShaperError> {
+    async fn validate_shaper(&self, target: &ShaperTarget) -> Result<(), Self::ShaperError> {
         let mut socket = self.shaper_socket.lock().await;
-        Self::root_qdisc(&mut socket, interface).await?;
+        Self::root_qdisc(&mut socket, &target.interface).await?;
         Ok(())
     }
 
     /// The largest packet CAKE puts on the wire: the MTU plus CAKE's
     /// overhead, rounded up to whole ATM cells or PTM blocks as CAKE does.
-    async fn wire_packet_bytes(&self, interface: &str) -> Result<Option<u32>, Self::ShaperError> {
+    async fn wire_packet_bytes(
+        &self,
+        target: &ShaperTarget,
+    ) -> Result<Option<u32>, Self::ShaperError> {
         let mut socket = self.shaper_socket.lock().await;
-        let qdisc = Self::root_qdisc(&mut socket, interface).await?;
-        let mtu = Self::link_mtu(&mut socket, interface).await?;
+        let qdisc = Self::root_qdisc(&mut socket, &target.interface).await?;
+        let mtu = Self::link_mtu(&mut socket, &target.interface).await?;
         Ok(Some(wire_bytes(mtu, qdisc.framing, qdisc.overhead)))
     }
 
     async fn set_rate(
         &self,
-        interface: &str,
+        target: &ShaperTarget,
         bandwidth_kbit: u64,
         dry_run: bool,
     ) -> Result<(), Self::ShaperError> {
         // Hold the lock through lookup and acknowledgement so requests sharing this socket
         // cannot consume each other's replies.
         let mut socket = self.shaper_socket.lock().await;
-        let qdisc = Self::root_qdisc(&mut socket, interface).await?.header;
+        let qdisc = Self::root_qdisc(&mut socket, &target.interface)
+            .await?
+            .header;
 
         if dry_run {
             info!(

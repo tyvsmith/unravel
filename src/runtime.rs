@@ -12,8 +12,8 @@ use tokio::{sync::watch, time};
 
 use crate::{
     metrics::{Metric, MetricsSender},
-    platform::{InterfaceStats, Platform, PlatformOps},
-    settings::Settings,
+    platform::{InterfaceStats, Platform, PlatformOps, ShaperTarget},
+    settings::NetworkSettings,
     time::{CLOCK_SAMPLE_INTERVAL, ClockStep, ClockTracker},
 };
 
@@ -32,8 +32,31 @@ impl Direction {
     }
 }
 
+pub(crate) struct Shapers {
+    traffic_interface: String,
+    download: Option<Shaper>,
+    upload: Option<Shaper>,
+}
+
+impl Shapers {
+    pub(crate) async fn discover(
+        platform: &Platform,
+        network: &NetworkSettings,
+    ) -> anyhow::Result<Self> {
+        let traffic_interface = network
+            .traffic_interface()
+            .ok_or_else(|| anyhow::anyhow!("At least one shaping interface must be configured"))?
+            .to_owned();
+        Ok(Self {
+            traffic_interface,
+            download: Shaper::discover(platform, network, Direction::Download).await?,
+            upload: Shaper::discover(platform, network, Direction::Upload).await?,
+        })
+    }
+}
+
 pub(crate) struct Shaper {
-    interface: String,
+    target: ShaperTarget,
 
     pub(crate) base_kbps: f64,
     pub(crate) min_kbps: f64,
@@ -67,36 +90,66 @@ pub(crate) struct DelayReports {
     pub(crate) count: u64,
 }
 
-impl Shaper {
-    async fn new(
-        platform: &Platform,
-        interface: &str,
-        base_kbps: f64,
-        min_kbps: f64,
-        max_kbps: Option<f64>,
-    ) -> Self {
-        let wire_packet_bytes =
-            platform
-                .wire_packet_bytes(interface)
-                .await
-                .unwrap_or_else(|error| {
-                    warn!("Couldn't read the wire packet size of {interface}: {error}");
-                    None
-                });
-        Self {
+impl ShaperTarget {
+    pub(crate) fn resolve(network: &NetworkSettings, direction: Direction) -> Option<Self> {
+        let (interface, pipe) = match direction {
+            Direction::Download => (network.download_interface()?, network.download_pipe),
+            Direction::Upload => (network.upload_interface()?, network.upload_pipe),
+        };
+        Some(Self {
+            direction,
             interface: interface.to_owned(),
+            pipe,
+        })
+    }
+}
+
+impl Shaper {
+    async fn discover(
+        platform: &Platform,
+        network: &NetworkSettings,
+        direction: Direction,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some(target) = ShaperTarget::resolve(network, direction) else {
+            return Ok(None);
+        };
+        let (base_kbps, min_kbps, max_kbps) = match direction {
+            Direction::Download => (
+                network.download_base_kbits,
+                network.download_min_kbits(),
+                network.download_max_kbits(),
+            ),
+            Direction::Upload => (
+                network.upload_base_kbits,
+                network.upload_min_kbits(),
+                network.upload_max_kbits(),
+            ),
+        };
+        platform.validate_shaper(&target).await?;
+        let wire_packet_bytes = platform
+            .wire_packet_bytes(&target)
+            .await
+            .unwrap_or_else(|error| {
+                warn!(
+                    "Couldn't read the wire packet size of {}: {error}",
+                    target.interface
+                );
+                None
+            });
+        Ok(Some(Self {
+            target,
             base_kbps,
             min_kbps,
             max_kbps,
             wire_packet_bytes,
             rate: watch::channel(None).0,
             delay: watch::channel(DelayReports::default()).0,
-        }
+        }))
     }
 
     #[cfg_attr(not(all(feature = "ubus", unix)), allow(dead_code))]
     pub(crate) fn interface(&self) -> &str {
-        &self.interface
+        &self.target.interface
     }
 
     /// The rate last set, simulated in dry run, if any has been.
@@ -124,65 +177,33 @@ pub struct TrafficRates {
 pub struct Runtime {
     platform: Arc<Platform>,
 
-    traffic_interface: String,
     sample_interval: Duration,
     traffic_tx: watch::Sender<Option<TrafficRates>>,
     clock_steps_tx: watch::Sender<Option<ClockStep>>,
 
-    download: Option<Shaper>,
-    upload: Option<Shaper>,
+    shapers: Shapers,
     dry_run: bool,
     metrics: MetricsSender,
 }
 
 impl Runtime {
-    pub(super) async fn new(
+    pub(super) fn new(
         platform: Arc<Platform>,
-        settings: Settings,
+        shapers: Shapers,
+        dry_run: bool,
         sample_interval: Duration,
         traffic_tx: watch::Sender<Option<TrafficRates>>,
         metrics: MetricsSender,
-    ) -> anyhow::Result<Self> {
-        let traffic_interface = settings
-            .network
-            .traffic_interface()
-            .ok_or_else(|| anyhow::anyhow!("At least one shaping interface must be configured"))?
-            .to_owned();
-        Ok(Runtime {
-            traffic_interface,
+    ) -> Self {
+        Runtime {
             sample_interval,
             traffic_tx,
             clock_steps_tx: watch::channel(None).0,
-            download: match settings.network.download_interface() {
-                Some(interface) => Some(
-                    Shaper::new(
-                        &platform,
-                        interface,
-                        settings.network.download_base_kbits,
-                        settings.network.download_min_kbits(),
-                        settings.network.download_max_kbits(),
-                    )
-                    .await,
-                ),
-                None => None,
-            },
-            upload: match settings.network.upload_interface() {
-                Some(interface) => Some(
-                    Shaper::new(
-                        &platform,
-                        interface,
-                        settings.network.upload_base_kbits,
-                        settings.network.upload_min_kbits(),
-                        settings.network.upload_max_kbits(),
-                    )
-                    .await,
-                ),
-                None => None,
-            },
+            shapers,
             platform,
             metrics,
-            dry_run: settings.dry_run,
-        })
+            dry_run,
+        }
     }
 
     pub(super) async fn run(self: Arc<Self>) -> anyhow::Result<()> {
@@ -194,7 +215,7 @@ impl Runtime {
 
         let mut previous = self
             .platform
-            .read_stats(&self.traffic_interface)
+            .read_stats(&self.shapers.traffic_interface)
             .await
             .ok()
             .map(|stats| (Instant::now(), stats));
@@ -250,7 +271,11 @@ impl Runtime {
         previous: &mut Option<(Instant, InterfaceStats)>,
         generation: &mut u16,
     ) {
-        let stats = match self.platform.read_stats(&self.traffic_interface).await {
+        let stats = match self
+            .platform
+            .read_stats(&self.shapers.traffic_interface)
+            .await
+        {
             Ok(stats) => stats,
             Err(err) => {
                 log::warn!("Failed to read interface statistics: {err}");
@@ -317,8 +342,8 @@ impl Runtime {
 
     pub(crate) fn shaper(&self, direction: Direction) -> Option<&Shaper> {
         match direction {
-            Direction::Download => self.download.as_ref(),
-            Direction::Upload => self.upload.as_ref(),
+            Direction::Download => self.shapers.download.as_ref(),
+            Direction::Upload => self.shapers.upload.as_ref(),
         }
     }
 
@@ -382,12 +407,46 @@ impl Runtime {
             );
         }
 
-        self.platform
-            .set_rate(&shaper.interface, rate_kbps.round() as u64, self.dry_run)
-            .await?;
+        if !Platform::SKIP_RATE_OPERATIONS {
+            self.platform
+                .set_rate(&shaper.target, rate_kbps.round() as u64, self.dry_run)
+                .await?;
+        }
         shaper.rate.send_replace(Some(rate_kbps));
         self.metrics.send(Metric::rate(direction, rate_kbps));
 
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "freebsd"))]
+#[tokio::test]
+async fn freebsd_simulates_without_calling_the_unsupported_setter() {
+    let network: NetworkSettings = serde_json::from_str(
+        r#"{
+        "download_interface":"wan0","upload_interface":"none","download_base_kbits":50000
+    }"#,
+    )
+    .unwrap();
+    let platform = Arc::new(Platform::default());
+    for dry_run in [false, true] {
+        let shapers = Shapers::discover(&platform, &network).await.unwrap();
+        let runtime = Runtime::new(
+            platform.clone(),
+            shapers,
+            dry_run,
+            Duration::from_secs(1),
+            watch::channel(None).0,
+            MetricsSender::disabled(),
+        );
+        assert!(runtime.shaper(Direction::Upload).is_none());
+        runtime
+            .set_rate(Direction::Download, 25000.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime.shaper(Direction::Download).unwrap().rate_kbps(),
+            Some(25000.0)
+        );
     }
 }
