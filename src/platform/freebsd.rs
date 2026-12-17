@@ -120,13 +120,25 @@ impl PlatformOps for Platform {
     }
 
     async fn validate_shaper(&self, target: &ShaperTarget) -> Result<(), Self::ShaperError> {
-        if let Some(pipe) = target.pipe {
-            info!(
-                "{} on {}: pipe {pipe} configured but not inspected",
-                target.direction.as_str(),
-                target.interface
-            );
-        }
+        let Some(pipe) = target.pipe else {
+            return Ok(());
+        };
+        let observed = super::dummynet::inspect(pipe).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Cannot inspect {} pipe {pipe}: {error}",
+                    target.direction.as_str()
+                ),
+            )
+        })?;
+        info!(
+            "{} on {}: dummynet pipe {pipe}, scheduler {}, configured bandwidth {} bit/s (0 means unlimited)",
+            target.direction.as_str(),
+            target.interface,
+            observed.scheduler,
+            observed.bandwidth
+        );
         Ok(())
     }
 

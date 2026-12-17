@@ -41,6 +41,9 @@ pub(crate) trait PlatformOps {
     ) -> Result<(), Self::ShaperError>;
 }
 
+#[cfg(any(target_os = "freebsd", test))]
+mod dummynet;
+
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "freebsd", path = "freebsd.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]

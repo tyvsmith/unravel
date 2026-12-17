@@ -2,7 +2,11 @@
 
 Build with `cargo build --release --locked --no-default-features --features toml,irtt`. Keep your existing shaper and firewall rules. FreeBSD simulates every rate change, including the startup minimum. The daemon skips rate restoration on exit. It rejects `network.dummynet_control = true`.
 
-Use the [sample TOML](../dist/unravel.toml) with your own reflectors and replace its network table. Run `unravel --instance wan --config wan.toml --check-config` to check the file. Pipe IDs identify the intended targets. This version does not inspect or modify them. Verify mappings separately.
+Use the [sample TOML](../dist/unravel.toml) with your own reflectors and replace its network table. Run `unravel --instance wan --config wan.toml --check-config` to check the file. This checks the configuration offline.
+
+With pipe IDs, run as root outside a jail on FreeBSD 15 amd64 with dummynet loaded. At startup the daemon reads each existing FQ-CoDel or CAKE scheduler and its internal FIFO. It logs the scheduler and configured bandwidth in bit/s (zero means unlimited). The two reads are separate snapshots. Verify traffic direction, firewall rules and queue mappings separately.
+
+An inaccessible or missing pipe, unsupported scheduler, inconsistent pair or incomplete reply stops startup, even in dry-run mode. Each reply must fit in 4 KiB with 136 bytes to spare. Large child lists and masked schedulers with many active instances can exceed that limit. Omit pipe IDs to monitor interface counters alone.
 
 ## Monitor interface counters alone
 

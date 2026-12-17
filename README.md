@@ -63,7 +63,7 @@ If you'd rather build it yourself, run `cargo build --release --locked` with a c
 
 ## FreeBSD monitoring
 
-FreeBSD calculates rates for [configured dummynet targets](docs/freebsd.md). It leaves the shaper unchanged, even with `dry_run = false`.
+FreeBSD simulates rates and leaves the shaper unchanged, even with `dry_run = false`. [Optional pipe IDs](docs/freebsd.md) enable read-only dummynet inspection at startup and require root.
 
 ## Setting your rates
 
