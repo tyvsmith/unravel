@@ -1,0 +1,3 @@
+unRAVEL estimates upload and download limits from WAN traffic and probe
+latency. It supports TOML configuration, ICMP and IRTT probes, SQMA and
+the bundled cake-autorate Lua law. The default build only monitors.

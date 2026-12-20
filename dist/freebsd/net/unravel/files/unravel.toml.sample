@@ -1,0 +1,31 @@
+# Replace the interface, rates and documentation addresses before use.
+dry_run = true
+
+[output]
+folder = "/var/db/unravel"
+suppress_statistics = true
+
+[network]
+download_interface = "wan0"
+upload_interface = "wan0"
+download_base_kbits = 50000
+upload_base_kbits = 10000
+download_min_percent = 20
+upload_min_percent = 20
+download_max_percent = 120
+upload_max_percent = 150
+
+[reflectors]
+num_reflectors = 3
+
+[[reflectors.entries]]
+protocol = "icmp-echo"
+endpoint = "192.0.2.1"
+
+[[reflectors.entries]]
+protocol = "icmp-echo"
+endpoint = "192.0.2.2"
+
+[[reflectors.entries]]
+protocol = "icmp-echo"
+endpoint = "192.0.2.3"

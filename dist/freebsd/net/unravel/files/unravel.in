@@ -1,0 +1,54 @@
+#!/bin/sh
+
+# PROVIDE: unravel
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=unravel
+rcvar=unravel_enable
+
+load_rc_config "$name"
+: "${unravel_enable:=NO}"
+
+command=%%PREFIX%%/bin/unravel
+config=%%PREFIX%%/etc/unravel.toml
+pidfile=/var/run/unravel.pid
+start_cmd=unravel_start
+stop_cmd=unravel_stop
+
+unravel_start()
+{
+	# TOML may select a Lua script. Only root may supply this file.
+	if [ ! -f "$config" ] || [ -L "$config" ] ||
+	    [ "$(stat -f '%u:%Lp' "$config")" != 0:600 ]; then
+		warn "$config must be a regular file owned by root with mode 0600"
+		return 1
+	fi
+	if pgrep -U root -x "$name" >/dev/null; then
+		warn "Another $name process is running"
+		return 1
+	fi
+	umask 077
+	"$command" --instance "$name" --config "$config" --check-config || return 1
+	/usr/sbin/daemon -cfS -T "$name" -p "$pidfile" \
+	    "$command" --instance "$name" --config "$config"
+}
+
+unravel_stop()
+{
+	[ -n "$rc_pid" ] || return 0
+	# Require daemon(8)'s lock even when a stale PID matches by name.
+	pkill -TERM -L -F "$pidfile" -U root -x "$name" || return 1
+	pwait -t 4 "$rc_pid" || return 1
+
+	# The supervisor releases the pidfile after draining the child's output.
+	for _unravel_attempt in 1 2 3 4 5 6 7 8; do
+		[ -e "$pidfile" ] || return 0
+		sleep 0.1
+	done
+	[ ! -e "$pidfile" ]
+}
+
+run_rc_command "$1"
