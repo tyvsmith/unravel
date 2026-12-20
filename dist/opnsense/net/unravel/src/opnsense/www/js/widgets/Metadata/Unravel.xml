@@ -18,6 +18,10 @@
             <missing>Missing sample</missing>
             <invalid>Invalid sample</invalid>
             <age>Sample age at refresh</age>
+            <reason_pending_apply>Apply saved settings</reason_pending_apply>
+            <reason_route_changed>WAN route changed</reason_route_changed>
+            <reason_unowned_service>Service ownership unknown</reason_unowned_service>
+            <reason_control_config_rejected>Daemon rejected control settings</reason_control_config_rejected>
             <reason_route_mismatch>Route mismatch</reason_route_mismatch>
             <reason_invalid_binding>Invalid binding</reason_invalid_binding>
             <reason_scheduler_fallback>Scheduler fallback</reason_scheduler_fallback>

@@ -494,7 +494,7 @@ def operate(action):
     if action == 'boot':
         if not plan or plan['mode'] != 'monitor' or plan['settings'].get('boot') != '1':
             return 'skipped'
-        require(not record, 'session_conflict')
+        require(not record.get('rates'), 'session_conflict')
         action = 'start'
     process = running()
     if plan is None:
