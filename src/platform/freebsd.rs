@@ -54,7 +54,27 @@ pub(crate) struct Platform {
 impl PlatformOps for Platform {
     type StatsError = FreeBsdInterfaceStatsError;
     type ShaperError = io::Error;
-    const SKIP_RATE_OPERATIONS: bool = true;
+    const MONITOR_BY_DEFAULT: bool = true;
+
+    #[cfg(feature = "dummynet-control")]
+    fn arm(&self, network: &crate::settings::NetworkSettings) -> anyhow::Result<()> {
+        self.arm_writer(network)
+    }
+
+    #[cfg(feature = "dummynet-control")]
+    fn begin_law(&self) -> anyhow::Result<()> {
+        self.start_writer()
+    }
+
+    #[cfg(feature = "dummynet-control")]
+    fn stop_law(&self) {
+        self.drain_writer();
+    }
+
+    #[cfg(feature = "dummynet-control")]
+    async fn write_failed(&self) {
+        self.write_failed.notified().await;
+    }
 
     async fn read_stats(&self, interface: &str) -> Result<InterfaceStats, Self::StatsError> {
         let interface_name = CString::new(interface)

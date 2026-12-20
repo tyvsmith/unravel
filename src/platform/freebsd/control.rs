@@ -69,7 +69,7 @@ fn cake_transaction(restoring: bool) -> Result<File> {
 }
 
 impl Platform {
-    pub(crate) fn arm(&self, network: &NetworkSettings) -> Result<()> {
+    pub(crate) fn arm_writer(&self, network: &NetworkSettings) -> Result<()> {
         // SAFETY: geteuid takes no arguments.
         ensure!(
             unsafe { libc::geteuid() } == 0
@@ -166,7 +166,7 @@ impl Platform {
         ))
     }
 
-    pub(crate) fn begin_law(&self) -> Result<()> {
+    pub(crate) fn start_writer(&self) -> Result<()> {
         let mut slot = self
             .writer
             .lock()
@@ -178,7 +178,7 @@ impl Platform {
         Ok(())
     }
 
-    pub(crate) fn stop_law(&self) {
+    pub(crate) fn drain_writer(&self) {
         let first = !self.stopping.swap(true, Ordering::AcqRel);
         // The same mutex spans the whole synchronous change and its readback.
         let slot = self.writer.lock();

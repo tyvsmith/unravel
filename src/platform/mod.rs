@@ -19,7 +19,21 @@ pub(crate) struct InterfaceStats {
 }
 
 pub(crate) trait PlatformOps {
-    const SKIP_RATE_OPERATIONS: bool = false;
+    const MONITOR_BY_DEFAULT: bool = false;
+
+    fn arm(&self, _network: &crate::settings::NetworkSettings) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn begin_law(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn stop_law(&self) {}
+
+    async fn write_failed(&self) {
+        std::future::pending::<()>().await;
+    }
 
     type StatsError: std::error::Error;
     type ShaperError: std::error::Error;
@@ -42,8 +56,10 @@ pub(crate) trait PlatformOps {
 }
 
 #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+#[path = "freebsd/control.rs"]
 mod control;
 #[cfg(any(target_os = "freebsd", test))]
+#[path = "freebsd/dummynet.rs"]
 mod dummynet;
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

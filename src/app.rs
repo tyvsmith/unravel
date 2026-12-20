@@ -68,7 +68,7 @@ impl<'a> ValidatedConfig<'a> {
         settings.validate()?;
         if settings.output.status_file {
             anyhow::ensure!(
-                settings.dry_run || Platform::SKIP_RATE_OPERATIONS,
+                settings.dry_run || Platform::MONITOR_BY_DEFAULT,
                 "output.status_file requires monitoring mode or FreeBSD"
             );
             anyhow::ensure!(
@@ -90,7 +90,6 @@ impl<'a> ValidatedConfig<'a> {
         // A law that kept no sender writes no statistics.
         let records = records.filter(|records| !records.is_closed());
         let cadence = law.cadence();
-        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
         if settings.network.dummynet_control && !settings.dry_run {
             anyhow::ensure!(
                 cadence.traffic <= Duration::from_millis(500),
@@ -128,13 +127,12 @@ impl App {
             records,
         } = config;
         let dry_run = settings.dry_run
-            || (Platform::SKIP_RATE_OPERATIONS && !settings.network.dummynet_control);
+            || (Platform::MONITOR_BY_DEFAULT && !settings.network.dummynet_control);
         if dry_run {
             info!("Monitoring mode active. Shaper rates are simulated.");
         }
 
         let platform = Arc::new(Platform::default());
-        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
         if !dry_run {
             platform.arm(&settings.network)?;
         }
@@ -299,29 +297,22 @@ impl App {
             starting
         });
 
-        let mut restore_required = false;
+        let mut restore_required = runtime.active_control();
         let result = tokio::select! {
             biased;
             signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| {
-                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-                if !dry_run {
+                if runtime.active_control() {
                     eprintln!("Native CAKE signal INT");
                 }
             }),
             signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| {
-                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-                if !dry_run {
+                if runtime.active_control() {
                     eprintln!("Native CAKE signal TERM");
                 }
             }),
-            _ = async {
-                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-                runtime.platform.write_failed.notified().await;
-                #[cfg(not(all(target_os = "freebsd", feature = "dummynet-control")))]
-                std::future::pending::<()>().await;
-            } => Err(anyhow::anyhow!("Native rate control stopped after writer error")),
+            _ = runtime.platform.write_failed() => Err(anyhow::anyhow!("Native rate control stopped after writer error")),
             result = async {
-                restore_required = !Platform::SKIP_RATE_OPERATIONS;
+                restore_required = !dry_run || !Platform::MONITOR_BY_DEFAULT;
                 for direction in [Direction::Download, Direction::Upload] {
                     let Some(shaper) = runtime.shaper(direction) else {
                         continue;
@@ -340,7 +331,6 @@ impl App {
                         return unexpected_completion(completed);
                     }
                 }
-                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
                 if !dry_run {
                     runtime.platform.begin_law()?;
                 }
@@ -351,7 +341,6 @@ impl App {
                 }
             } => result,
         };
-        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
         if !dry_run {
             runtime.platform.stop_law();
         }
@@ -367,7 +356,7 @@ impl App {
             workers,
             sinks,
             metrics,
-            restore_required || (cfg!(target_os = "freebsd") && !dry_run),
+            restore_required,
             result.is_ok(),
         )
         .await;
