@@ -45,8 +45,6 @@ class SettingsController extends ApiMutableModelControllerBase
                 return $invalid;
             }
         }
-        $model->setNodes($post['unravel']);
-        $result = $this->validate();
-        return empty($result['result']) ? $this->save(false, true) : $result;
+        return parent::setAction();
     }
 }

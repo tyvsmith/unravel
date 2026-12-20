@@ -6,7 +6,6 @@ namespace OPNsense\Unravel;
 
 use OPNsense\Base\BaseModel;
 use OPNsense\Base\Messages\Message;
-use OPNsense\TrafficShaper\TrafficShaper;
 
 class Unravel extends BaseModel
 {
@@ -33,13 +32,11 @@ class Unravel extends BaseModel
             return $messages;
         }
 
-        $wan = (string)$this->interface;
-        if ($wan === '') {
+        if ((string)$this->interface === '') {
             $messages->appendMessage(new Message(gettext('Select a WAN.'), 'interface'));
         }
-        $pipes = [];
-        $shaper = new TrafficShaper();
-        foreach (['download' => 'in', 'upload' => 'out'] as $direction => $expected) {
+        // ModelRelationField filters enabled rules. Validate resolves the live queue and pipe.
+        foreach (['download', 'upload'] as $direction) {
             $field = $direction . '_rule';
             $uuid = (string)$this->{$field};
             if ((string)$this->control === '1' && ($uuid === '' || (string)$this->{$direction . '_scheduler'} !== 'cake')) {
@@ -57,28 +54,11 @@ class Unravel extends BaseModel
                     $direction . '_base'
                 ));
             }
-
-            $rule = $shaper->getNodeByReference("rules.rule.$uuid");
-            $queue = $rule ? $shaper->getNodeByReference("queues.queue.$rule->target") : null;
-            $pipe = $queue ? $shaper->getNodeByReference("pipes.pipe.$queue->pipe") : null;
-            if (
-                !$pipe || (string)$pipe->enabled !== '1' || (string)$queue->enabled !== '1'
-                || (string)$rule->enabled !== '1' || (string)$pipe->mask !== 'none'
-                || (string)$pipe->scheduler !== 'fq_codel' || isset($pipes[(string)$pipe->number])
-                || !in_array((string)$rule->direction, ['in', 'out'], true)
-                || ((string)$rule->interface === $wan) === ((string)$rule->interface2 === $wan)
-                || ((string)$rule->direction === $expected) !== ((string)$rule->interface === $wan)
-            ) {
-                $messages->appendMessage(new Message(
-                    gettext('Select a directional WAN rule targeting an enabled queue on a distinct unmasked FQ-CoDel pipe.'),
-                    $field
-                ));
-            } else {
-                $pipes[(string)$pipe->number] = true;
-            }
         }
         if ((string)$this->download_rule === '' && (string)$this->upload_rule === '') {
             $messages->appendMessage(new Message(gettext('Select at least one rule.'), 'download_rule'));
+        } elseif ((string)$this->download_rule === (string)$this->upload_rule) {
+            $messages->appendMessage(new Message(gettext('Select distinct rules.'), 'upload_rule'));
         }
         return $messages;
     }
