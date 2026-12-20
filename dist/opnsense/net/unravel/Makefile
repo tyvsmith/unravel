@@ -1,5 +1,5 @@
 PLUGIN_NAME=		unravel
-PLUGIN_VERSION=		0.2
+PLUGIN_VERSION=		0.3
 PLUGIN_COMMENT=		Monitor WAN latency and manage unRAVEL
 .if ${UNRAVEL_CONTROL:Uno} == yes
 PLUGIN_DEPENDS=		unravel-experimental os-cake

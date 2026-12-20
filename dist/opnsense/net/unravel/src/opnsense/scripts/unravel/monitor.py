@@ -306,17 +306,75 @@ def base_rates(plan):
             for direction, target in plan['targets'].items()]
 
 
-def require_static_rates(rates):
+def at_static_rates(rates):
     # Check the session's original pipes even if the saved settings have changed.
     if not rates:
-        return
+        return True
+    matched = True
     require(len(rates) == 2, 'recovery_required')
     with cake_lock():
         for pipe, queue, expected in rates:
             _, output = command([BINDING, str(pipe), str(queue)], error='recovery_required')
             fields = output.split()
-            require(len(fields) == 4 and fields[0] == 'CAKE' and fields[3] == str(expected),
-                    'recovery_required')
+            require(len(fields) == 4 and fields[0] == 'CAKE' and fields[3].isdigit()
+                    and int(fields[3]) > 0, 'recovery_required')
+            if fields[3] != str(expected):
+                matched = False
+    return matched
+
+
+def require_static_rates(rates):
+    require(at_static_rates(rates), 'recovery_required')
+
+
+def shaper_digest(data):
+    # Reload uses the rendered files. A pending GUI edit may exist only in config.xml.
+    saved = data['OPNsense']
+    paths = ('/usr/local/etc/dnctl.conf', '/usr/local/etc/ipfw.rules',
+             '/etc/rc.conf.d/dnctl', '/etc/rc.conf.d/ipfw')
+    files = [hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in paths]
+    return fingerprint([saved['TrafficShaper'], saved['Cake'], files])
+
+
+def recovery_plan(record):
+    data, plan = read_plan()
+    require(plan and fingerprint(plan) == record.get('plan')
+            and shaper_digest(data) == record.get('shaper')
+            and base_rates(plan) == record['rates']
+            and hashlib.sha256(private_file(CONFIG)).hexdigest() == record['file'],
+            'recovery_required')
+    require_stopped('unowned_service')
+    return plan
+
+
+def recover(record):
+    require_stopped('unowned_service')
+    attempted = record.get('reload_attempted')
+    try:
+        if not at_static_rates(record['rates']):
+            require(not attempted, 'recovery_required')
+            plan = recovery_plan(record)
+            # Reject a monitor-only daemon installed since the crash.
+            command(['/usr/local/bin/unravel', '--instance', 'unravel', '--config',
+                     str(CONFIG), '--check-config'], 3, error='recovery_required')
+            # Never hold the shared CAKE lock across the wrapper's exclusive reload.
+            require(preflight(plan) == record['routes'], 'route_changed')
+            # Persist before dispatch. A timeout cannot tell us whether configd ran.
+            save_session(dict(record, reload_attempted=True))
+            for target in ('shaper', 'ipfw'):
+                recovery_plan(record)
+                _, reply = command(['/usr/local/sbin/configctl', target, 'reload'], 7,
+                                   error='recovery_required')
+                require(reply.strip() == 'OK', 'recovery_required')
+            attempted = True
+        if attempted:
+            require(preflight(recovery_plan(record)) == record['routes'], 'route_changed')
+        stop(None, record)
+    except Exception as exc:
+        if not record.get('reload_attempted'):
+            syslog.syslog(syslog.LOG_ERR, f"os-unravel static recovery failed ({reason(exc)})")
+        raise Rejected('recovery_required') from exc
+    syslog.syslog(syslog.LOG_NOTICE, 'os-unravel verified static rates after exit, controller stopped')
 
 
 def stop(process, record):
@@ -441,9 +499,11 @@ def start(candidate, plan, digest, routes):
         save_session(pending)
         wait_for_publisher(plan, since)
         recheck(plan, routes)
-        require(running() == process and plan == read_plan()[1], 'startup_changed')
+        data, current = read_plan()
+        require(running() == process and plan == current, 'startup_changed')
         require(hashlib.sha256(private_file(CONFIG)).hexdigest() == digest, 'config_changed')
-        save_session(dict(process, plan=fingerprint(plan), routes=routes, file=digest, rates=pending['rates']))
+        save_session(dict(process, plan=fingerprint(plan), routes=routes, file=digest, rates=pending['rates'],
+                          shaper=shaper_digest(data) if pending['rates'] else None))
     except Exception as exc:
         # An interrupted service command can leave a descendant still starting.
         if not process and reason(exc) == 'timeout':
@@ -464,6 +524,13 @@ def operate(action):
         rollback_start(record)
         if action == 'stop':
             return 'stopped'
+        record = {}
+    if action in ('guard', 'remove') and record.get('rates') and not running():
+        recover(record)
+        if action == 'guard':
+            return 'recovered'
+        if not any(RUN.iterdir()):
+            RUN.rmdir()
         record = {}
     if action == 'remove':
         if record or managed_config():

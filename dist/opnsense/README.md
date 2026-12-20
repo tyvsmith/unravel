@@ -65,9 +65,22 @@ Stop before changing any route, firewall rule or shaper setting.
 Avoid automatic reconfiguration, multi-WAN and failover.
 
 Configured bandwidth readback does not measure delivered throughput.
-After an unexpected exit, confirm the daemon is gone and check both
-static rates. Reapply the saved static shaper if necessary. Retry Stop
-before starting again. Never overwrite an unfamiliar pipe to clear a warning.
+After a controller crash, the guard runs within a minute under normal
+cron operation. Uninstall also checks for a crash. If both rates already
+match the static limits, the plugin clears the session without a reload.
+
+For a completed control session with reduced or raised rates, the plugin
+checks that the process has exited and the saved settings, routes, rules
+and CAKE bindings still match. It makes at most one attempt to reload the
+applied shaper and IPFW configuration. This affects the entire shaper and
+can interrupt other traffic. It verifies both rates and leaves control
+stopped. Monitor sessions never trigger this reload.
+
+If the warning persists, confirm the controller has exited and check
+ownership of both pipes. Reapply the intended static configuration in
+OPNsense if needed. Use Stop to verify the rates before starting again.
+An interrupted startup or a changed configuration can require this manual
+step. Never overwrite an unfamiliar pipe to clear a warning.
 
 ## Upgrade or remove
 
