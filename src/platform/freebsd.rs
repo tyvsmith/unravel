@@ -44,7 +44,7 @@ pub(crate) enum FreeBsdInterfaceStatsError {
 #[derive(Debug, Default)]
 pub(crate) struct Platform {
     #[cfg(feature = "dummynet-control")]
-    pub(crate) write_failed: tokio::sync::Notify,
+    pub(crate) write_failure: tokio::sync::Notify,
     #[cfg(feature = "dummynet-control")]
     pub(super) stopping: std::sync::atomic::AtomicBool,
     #[cfg(feature = "dummynet-control")]
@@ -73,7 +73,7 @@ impl PlatformOps for Platform {
 
     #[cfg(feature = "dummynet-control")]
     async fn write_failed(&self) {
-        self.write_failed.notified().await;
+        self.write_failure.notified().await;
     }
 
     async fn read_stats(&self, interface: &str) -> Result<InterfaceStats, Self::StatsError> {

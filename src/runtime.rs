@@ -206,7 +206,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn active_control(&self) -> bool {
+    pub(crate) fn native_control(&self) -> bool {
         Platform::MONITOR_BY_DEFAULT && !self.dry_run
     }
 
@@ -224,7 +224,7 @@ impl Runtime {
             .ok()
             .map(|stats| (Instant::now(), stats));
 
-        if self.active_control() && previous.is_none() {
+        if self.native_control() && previous.is_none() {
             self.platform.stop_law();
             anyhow::bail!("initial traffic counters unavailable");
         }
@@ -241,7 +241,7 @@ impl Runtime {
                 _ = clock_ticker.tick() => {
                     if let Some(step) = clock.sample() {
                         warn!("Local clock stepped by {:.3} seconds", step.delta_secs);
-                        if self.active_control() {
+                        if self.native_control() {
                             self.platform.stop_law();
                             anyhow::bail!("clock discontinuity during control");
                         }
@@ -250,7 +250,7 @@ impl Runtime {
                 }
                 _ = ticker.tick() => {
                     self.sample_traffic(&mut previous, &mut generation).await;
-                    if self.active_control() && self.traffic().is_none() {
+                    if self.native_control() && self.traffic().is_none() {
                         anyhow::bail!("traffic sample invalid during control");
                     }
                 },
@@ -269,7 +269,7 @@ impl Runtime {
 
     pub async fn restore_shaper(&self) -> anyhow::Result<()> {
         #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-        if self.active_control() {
+        if self.native_control() {
             return self.platform.restore_base();
         }
         let mut failures = Vec::new();
@@ -289,7 +289,7 @@ impl Runtime {
     }
 
     fn invalidate_traffic(&self) {
-        if self.active_control() {
+        if self.native_control() {
             self.platform.stop_law();
         }
         self.traffic_tx.send_replace(None);
@@ -334,7 +334,7 @@ impl Runtime {
         let elapsed = now.duration_since(last_at).as_secs_f64();
 
         if elapsed <= 0.0
-            || (self.active_control() && elapsed > 2.0 * self.sample_interval.as_secs_f64())
+            || (self.native_control() && elapsed > 2.0 * self.sample_interval.as_secs_f64())
         {
             self.invalidate_traffic();
             return;
@@ -433,16 +433,21 @@ impl Runtime {
         if rate_kbps < shaper.min_kbps {
             warn!(
                 "Law requested {direction:?} rate below configured minimum: \
-                 {rate_kbps} < {} kbps",
-                shaper.min_kbps
+                 {rate_kbps} < {} kbps{}",
+                shaper.min_kbps,
+                if self.native_control() {
+                    ", using the minimum"
+                } else {
+                    ""
+                }
             );
-            if self.active_control() {
+            if self.native_control() {
                 rate_kbps = shaper.min_kbps;
             }
         }
 
         #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-        if self.active_control()
+        if self.native_control()
             && !self
                 .platform
                 .apply(
@@ -451,7 +456,7 @@ impl Runtime {
                     self.traffic().map(|r| r.sampled_at),
                     self.sample_interval * 2,
                 )
-                .inspect_err(|_| self.platform.write_failed.notify_one())?
+                .inspect_err(|_| self.platform.write_failure.notify_one())?
         {
             return Ok(());
         }

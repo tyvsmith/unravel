@@ -297,16 +297,16 @@ impl App {
             starting
         });
 
-        let mut restore_required = runtime.active_control();
+        let mut restore_required = runtime.native_control();
         let result = tokio::select! {
             biased;
             signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| {
-                if runtime.active_control() {
+                if runtime.native_control() {
                     eprintln!("Native CAKE signal INT");
                 }
             }),
             signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| {
-                if runtime.active_control() {
+                if runtime.native_control() {
                     eprintln!("Native CAKE signal TERM");
                 }
             }),
