@@ -59,14 +59,41 @@ impl NetworkSettings {
             report.append(Path::new("network").join(field), garde::Error::new(message));
         };
         if self.dummynet_control {
-            reject(
-                "dummynet_control",
-                if dry_run {
-                    "cannot enable control during dry run"
-                } else {
-                    "dummynet rate control is unavailable"
-                },
-            );
+            if dry_run {
+                reject("dummynet_control", "cannot enable control during dry run");
+            }
+            if !cfg!(feature = "dummynet-control") {
+                reject("dummynet_control", "dummynet rate control is unavailable");
+            }
+            if self.download_pipe.is_none() || self.upload_pipe.is_none() {
+                reject("dummynet_control", "control requires two pipes");
+            }
+            for (field, minimum, base, maximum) in [
+                (
+                    "download_base_kbits",
+                    self.download_min_kbits(),
+                    self.download_base_kbits,
+                    self.download_max_kbits(),
+                ),
+                (
+                    "upload_base_kbits",
+                    self.upload_min_kbits(),
+                    self.upload_base_kbits,
+                    self.upload_max_kbits(),
+                ),
+            ] {
+                // A zero bandwidth disables shaping. DN_LINK stores bit/s in a u32.
+                if !(minimum >= 1.0
+                    && minimum <= base
+                    && base.fract() == 0.0
+                    && maximum.is_some_and(|max| max >= base && max <= f64::from(u32::MAX / 1000)))
+                {
+                    reject(
+                        field,
+                        "control requires whole kbit/s, 1 <= min <= base <= max <= 4294967",
+                    );
+                }
+            }
         }
 
         if self.download_pipe.is_some() && self.download_pipe == self.upload_pipe {
@@ -306,5 +333,20 @@ mod tests {
         network.dummynet_control = true;
         assert!(!valid(network));
         assert!(ShaperTarget::resolve(network, Direction::Upload).is_none());
+        network.upload_interface = "wan0".into();
+        network.upload_pipe = Some(NonZeroU16::MAX);
+        assert!(!valid(network), "missing upload maximum");
+        network.upload_max_percent = Some(100.0);
+        assert_eq!(valid(network), cfg!(feature = "dummynet-control"));
+        let mut report = Report::new();
+        network.validate_dummynet(true, &mut report);
+        assert!(!report.is_empty(), "dry run cannot enable control");
+        network.upload_base_kbits = 4_294_968.0;
+        assert!(!valid(network), "link bandwidth would wrap");
+        network.upload_base_kbits = 50_000.125;
+        assert!(
+            !valid(network),
+            "fractional base cannot be restored exactly"
+        );
     }
 }

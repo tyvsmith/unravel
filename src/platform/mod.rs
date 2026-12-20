@@ -41,6 +41,8 @@ pub(crate) trait PlatformOps {
     ) -> Result<(), Self::ShaperError>;
 }
 
+#[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+mod control;
 #[cfg(any(target_os = "freebsd", test))]
 mod dummynet;
 

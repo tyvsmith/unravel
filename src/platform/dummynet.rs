@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Read one existing dummynet pipe at startup. FreeBSD exports its base
+//! Inspect an existing dummynet pipe. FreeBSD exports its base
 //! scheduler and internal FIFO in separate, non-atomic DN_CMD_GET replies.
 
 use std::collections::HashSet;
@@ -37,10 +37,19 @@ pub(super) struct Pipe {
     profile: Option<[u8; 48]>,
     internal: [u8; FS_SIZE],
     children: HashSet<u32>,
+    masked: bool,
 }
 
 #[cfg(target_os = "freebsd")]
 pub(super) fn inspect(pipe: std::num::NonZeroU16) -> io::Result<Pipe> {
+    read_pair(u32::from(pipe.get()), |kind, number| {
+        let mut buf = [0; REPLY_SIZE];
+        parse(request(&mut buf, kind, number)?, kind, number, REPLY_SIZE)
+    })
+}
+
+#[cfg(target_os = "freebsd")]
+fn request(buf: &mut [u8; REPLY_SIZE], kind: u8, number: u32) -> io::Result<&[u8]> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     // FreeBSD netinet/in.h and netinet/ip_dummynet.h.
@@ -76,34 +85,147 @@ pub(super) fn inspect(pipe: std::num::NonZeroU16) -> io::Result<Pipe> {
     }
     // SAFETY: fd is valid and ownership transfers exactly once.
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut buf = [0u8; REPLY_SIZE];
-    read_pair(u32::from(pipe.get()), |kind, number| {
-        // dn_id followed by a single inclusive range.
-        buf[..2].copy_from_slice(&16u16.to_ne_bytes());
-        buf[2] = DN_CMD_GET;
-        buf[3] = kind;
-        buf[4..8].copy_from_slice(&DN_API_VERSION.to_ne_bytes());
-        buf[8..12].copy_from_slice(&number.to_ne_bytes());
-        buf[12..16].copy_from_slice(&number.to_ne_bytes());
-        let mut len = buf.len() as libc::socklen_t;
-        // SAFETY: buf is writable for len bytes and the socket stays open.
-        let result = unsafe {
-            libc::getsockopt(
-                socket.as_raw_fd(),
-                libc::IPPROTO_IP,
-                IP_DUMMYNET3,
-                buf.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let reply = buf
-            .get(..len as usize)
-            .ok_or_else(|| invalid("oversized reply"))?;
-        parse(reply, kind, number, buf.len())
+
+    // dn_id followed by a single inclusive range.
+    buf[..2].copy_from_slice(&16u16.to_ne_bytes());
+    buf[2] = DN_CMD_GET;
+    buf[3] = kind;
+    buf[4..8].copy_from_slice(&DN_API_VERSION.to_ne_bytes());
+    buf[8..12].copy_from_slice(&number.to_ne_bytes());
+    buf[12..16].copy_from_slice(&number.to_ne_bytes());
+    let mut len = buf.len() as libc::socklen_t;
+    // SAFETY: buf is writable for len bytes and the socket stays open.
+    let result = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            IP_DUMMYNET3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let reply = buf
+        .get(..len as usize)
+        .ok_or_else(|| invalid("oversized reply"))?;
+    Ok(reply)
+}
+
+#[cfg(target_os = "freebsd")]
+#[allow(dead_code)] // The port also imports this module in its binding helper.
+pub(super) fn binding(
+    pipe: std::num::NonZeroU16,
+    queue: std::num::NonZeroU16,
+) -> io::Result<(&'static str, &'static str, u32, u32)> {
+    let base = inspect(pipe)?;
+    let child = u32::from(queue.get());
+    require_child(&base, child)?;
+    let mut buf = [0; REPLY_SIZE];
+    let (mask, weight) = queue_config(
+        request(&mut buf, DN_FS, child)?,
+        child,
+        u32::from(pipe.get()),
+    )?;
+    // A visible reload invalidates the queue read. Identical recreation is undetectable.
+    let after = inspect(pipe)?;
+    require_child(&after, child)?;
+    if base.scheduler != after.scheduler || base.bandwidth != after.bandwidth {
+        return Err(invalid("scheduler changed"));
+    }
+    Ok((base.scheduler, mask, weight, base.bandwidth))
+}
+
+#[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Topology {
+    pub(super) child: u32,
+    internal: [u8; FS_SIZE - 8],
+    queue: [u8; FS_SIZE - 8],
+}
+
+#[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+pub(super) fn topology(pipe: std::num::NonZeroU16, expected_bps: u32) -> io::Result<Topology> {
+    let number = u32::from(pipe.get());
+    let base = read_pair(number, |kind, id| {
+        let mut buf = [0; REPLY_SIZE];
+        let reply = request(&mut buf, kind, id)?;
+        control_link(reply, kind, id, expected_bps)
+    })?;
+    if word(&base.internal, FS_NUMBER) != number + DN_MAX_ID {
+        return Err(invalid(
+            "expected a CAKE scheduler with a dedicated internal flowset",
+        ));
+    }
+    let child = *base
+        .children
+        .iter()
+        .next()
+        .ok_or_else(|| invalid("missing queue"))?;
+    require_child(&base, child)?;
+    let mut buf = [0; REPLY_SIZE];
+    let reply = request(&mut buf, DN_FS, child)?;
+    queue_config(reply, child, number)?;
+    // Ignore dn_id.id (live queue count). The rest must survive each write.
+    Ok(Topology {
+        child,
+        internal: base.internal[8..].try_into().unwrap(),
+        queue: reply[16..8 + FS_SIZE].try_into().unwrap(),
     })
+}
+
+#[cfg(any(test, all(target_os = "freebsd", feature = "dummynet-control")))]
+fn control_link(reply: &[u8], kind: u8, id: u32, expected_bps: u32) -> io::Result<Pipe> {
+    let observed = parse(reply, kind, id, REPLY_SIZE)?;
+    // dn_link follows the reply header. config_link also replaces the
+    // delay, profile and burst, so reject them on either half of the pair.
+    if (kind == DN_SCH && observed.scheduler != "CAKE")
+        || observed.profile.is_some()
+        || observed.masked
+        || observed.bandwidth != expected_bps
+        || reply[24..28] != [0; 4]
+        || reply[32..40] != [0; 8]
+        || (kind == DN_LINK && !observed.children.is_empty())
+    {
+        return Err(invalid("incompatible dummynet link or rate drift"));
+    }
+    Ok(observed)
+}
+
+fn require_child(pipe: &Pipe, child: u32) -> io::Result<()> {
+    if pipe.masked || pipe.children.len() != 1 || !pipe.children.contains(&child) {
+        return Err(invalid("masked scheduler or ambiguous child"));
+    }
+    Ok(())
+}
+
+fn queue_config(mut reply: &[u8], child: u32, parent: u32) -> io::Result<(&'static str, u32)> {
+    let cmd = take(&mut reply, DN_CMD_GET, 8)?;
+    if cmd[3] != DN_FS || word(cmd, 4) != REPLY_SIZE as u32 {
+        return Err(invalid("bad queue reply"));
+    }
+    // Read only the first, complete flowset. A busy queue may truncate the following flow counters.
+    let fs = take(&mut reply, DN_FS, FS_SIZE)?;
+    if word(fs, FS_NUMBER) != child || word(fs, FS_PARENT) != parent {
+        return Err(invalid("queue changed"));
+    }
+    // FreeBSD 15 amd64 dn_fs.flow_mask starts at 28, par[0] at 88.
+    if fs[36..43].iter().chain(&fs[44..84]).any(|&v| v != 0) {
+        return Err(invalid("unsupported flow mask"));
+    }
+    let mask = match (
+        word(fs, 12) & DN_HAVE_MASK,
+        word(fs, 28),
+        word(fs, 32),
+        fs[43],
+    ) {
+        (0, 0, 0, 0) => "none",
+        (1, u32::MAX, 0, 4) => "dst-ip",
+        (1, 0, u32::MAX, 4) => "src-ip",
+        _ => return Err(invalid("unsupported IP mask")),
+    };
+    Ok((mask, word(fs, 88)))
 }
 
 fn read_pair(number: u32, mut query: impl FnMut(u8, u32) -> io::Result<Pipe>) -> io::Result<Pipe> {
@@ -240,6 +362,7 @@ fn parse(mut reply: &[u8], kind: u8, number: u32, capacity: usize) -> io::Result
         profile,
         internal: fs.try_into().unwrap(),
         children,
+        masked: word(sched, SCHED_FLAGS) & DN_HAVE_MASK != 0,
     })
 }
 
@@ -298,6 +421,24 @@ mod tests {
         fifo[268..270].copy_from_slice(&8u16.to_ne_bytes());
 
         let pipe = pair(&base, &fifo).unwrap();
+        require_child(&pipe, 17).unwrap();
+        assert!(require_child(&pipe, 18).is_err());
+        // A valid queue reply must name this queue and its expected parent.
+        let mut queue = base[..8].to_vec();
+        queue[3] = 2;
+        queue.extend_from_slice(&base[40..176]);
+        queue[16..20].copy_from_slice(&17u32.to_ne_bytes());
+        queue[96..100].copy_from_slice(&100u32.to_ne_bytes());
+        assert_eq!(queue_config(&queue, 17, 42).unwrap(), ("none", 100));
+        assert!(queue_config(&queue, 17, 43).is_err());
+        queue[20] = 1;
+        queue[36..40].fill(255);
+        queue[51] = 4;
+        assert_eq!(queue_config(&queue, 17, 42).unwrap(), ("dst-ip", 100));
+        queue[40..44].fill(255);
+        assert!(queue_config(&queue, 17, 42).is_err());
+        queue[36..40].fill(0);
+        assert_eq!(queue_config(&queue, 17, 42).unwrap(), ("src-ip", 100));
         assert_eq!(pipe.scheduler, "FQ_CODEL");
         assert_eq!(pipe.bandwidth, 50000123);
         for len in 0..base.len() {
@@ -333,6 +474,15 @@ mod tests {
         assert!(pair(&changed, &fifo).is_err(), "base scheduler subtype");
         changed[196..204].copy_from_slice(b"CAKE\0\0\0\0");
         assert_eq!(pair(&changed, &fifo).unwrap().scheduler, "CAKE");
+        let eligible = |bytes: &[u8]| control_link(bytes, 3, 42, 50_000_123);
+        assert!(eligible(&base).is_err(), "FQ-CoDel can only be monitored");
+        assert!(eligible(&changed).is_ok());
+        // Replacing a link would overwrite delay and burst or act on a stale rate.
+        for offset in [20, 24, 32, 192] {
+            changed[offset] ^= 1;
+            assert!(eligible(&changed).is_err(), "unsafe link at {offset}");
+            changed[offset] ^= 1;
+        }
         changed[179] = 7;
         changed[196..204].copy_from_slice(b"FQ_PIE\0\0");
         assert!(pair(&changed, &fifo).is_err(), "unqualified scheduler");
@@ -357,7 +507,7 @@ mod tests {
         masked[180..184].copy_from_slice(&2u32.to_ne_bytes());
         assert!(pair(&masked, &fifo).is_err());
         masked[192..196].copy_from_slice(&1u32.to_ne_bytes());
-        assert!(pair(&masked, &fifo).is_ok());
+        assert!(require_child(&pair(&masked, &fifo).unwrap(), 17).is_err());
         let mut full = masked.clone();
         full[180..184].copy_from_slice(&39u32.to_ne_bytes());
         full.extend(base[280..].repeat(37));

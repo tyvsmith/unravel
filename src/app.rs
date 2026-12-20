@@ -69,7 +69,7 @@ impl<'a> ValidatedConfig<'a> {
         if settings.output.status_file {
             anyhow::ensure!(
                 settings.dry_run || Platform::SKIP_RATE_OPERATIONS,
-                "output.status_file requires monitoring mode"
+                "output.status_file requires monitoring mode or FreeBSD"
             );
             anyhow::ensure!(
                 instance == "unravel",
@@ -90,6 +90,13 @@ impl<'a> ValidatedConfig<'a> {
         // A law that kept no sender writes no statistics.
         let records = records.filter(|records| !records.is_closed());
         let cadence = law.cadence();
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if settings.network.dummynet_control && !settings.dry_run {
+            anyhow::ensure!(
+                cadence.traffic <= Duration::from_millis(500),
+                "active traffic interval exceeds 500 ms"
+            );
+        }
         // Both periods drive timers that panic on a zero or unrepresentable
         // interval, so a law returning one is rejected here.
         for (name, period) in [("probe", cadence.probe), ("traffic", cadence.traffic)] {
@@ -120,12 +127,17 @@ impl App {
             cadence,
             records,
         } = config;
-        let dry_run = settings.dry_run || Platform::SKIP_RATE_OPERATIONS;
+        let dry_run = settings.dry_run
+            || (Platform::SKIP_RATE_OPERATIONS && !settings.network.dummynet_control);
         if dry_run {
             info!("Monitoring mode active. Shaper rates are simulated.");
         }
 
         let platform = Arc::new(Platform::default());
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if !dry_run {
+            platform.arm(&settings.network)?;
+        }
         let shapers = Shapers::discover(&platform, &settings.network).await?;
 
         let (applied_tx, applied_rx) = watch::channel(AppliedState::default());
@@ -143,7 +155,7 @@ impl App {
                 StatusFile::open(applied_rx.clone(), interval)
             })
             .transpose()
-            .context("Preparing monitor status file")?;
+            .context("Preparing status file")?;
         let folder = Path::new(settings.output.folder.trim()).join(instance);
         let store = LawStore::new(&folder, law.name())?;
         let csv_writer = match records {
@@ -290,8 +302,24 @@ impl App {
         let mut restore_required = false;
         let result = tokio::select! {
             biased;
-            signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| ()),
-            signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| ()),
+            signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| {
+                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+                if !dry_run {
+                    eprintln!("Native CAKE signal INT");
+                }
+            }),
+            signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| {
+                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+                if !dry_run {
+                    eprintln!("Native CAKE signal TERM");
+                }
+            }),
+            _ = async {
+                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+                runtime.platform.write_failed.notified().await;
+                #[cfg(not(all(target_os = "freebsd", feature = "dummynet-control")))]
+                std::future::pending::<()>().await;
+            } => Err(anyhow::anyhow!("Native rate control stopped after writer error")),
             result = async {
                 restore_required = !Platform::SKIP_RATE_OPERATIONS;
                 for direction in [Direction::Download, Direction::Upload] {
@@ -312,6 +340,10 @@ impl App {
                         return unexpected_completion(completed);
                     }
                 }
+                #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+                if !dry_run {
+                    runtime.platform.begin_law()?;
+                }
                 prepared.start(Arc::clone(&runtime), &mut workers);
                 tokio::select! {
                     completed = workers.join_next() => unexpected_completion(completed),
@@ -319,6 +351,10 @@ impl App {
                 }
             } => result,
         };
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if !dry_run {
+            runtime.platform.stop_law();
+        }
         measurement_stop.send_replace(true);
         // Allow the single measurement task to close its live sessions.
         let _ = tokio::time::timeout(
@@ -331,7 +367,7 @@ impl App {
             workers,
             sinks,
             metrics,
-            restore_required,
+            restore_required || (cfg!(target_os = "freebsd") && !dry_run),
             result.is_ok(),
         )
         .await;
@@ -359,7 +395,7 @@ impl PreparedWorkers {
         } = self;
         if let Some(file) = status_file {
             let runtime = Arc::clone(&runtime);
-            workers.spawn(async move { ("monitor status file", file.run(runtime).await) });
+            workers.spawn(async move { ("status file", file.run(runtime).await) });
         }
         #[cfg(all(feature = "ubus", unix))]
         if let Some(status) = status {

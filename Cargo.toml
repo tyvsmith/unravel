@@ -50,6 +50,7 @@ netlink-socket2 = { version = "0.4.0", features = ["tokio"] }
 tokio-ubus = { git = "https://github.com/Lochnair/tokio-ubus", rev = "cc6faef809a92fd80a76d0d6897773811b61e4a2", optional = true }
 
 [features]
+dummynet-control = []
 default = ["irtt", "lua-vendored", "toml", "ubus"]
 irtt = ["dep:irtt-client"]
 lua = ["dep:mlua"]

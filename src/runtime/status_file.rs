@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! A read-only monitor snapshot for local consumers without ubus.
+//! A read-only status snapshot for local consumers without ubus.
 
 use super::{Direction, Runtime};
 use crate::measurement::{model::MeasurementRole, plan::AppliedState};
@@ -31,6 +31,14 @@ fn snapshot(
     let max_age = law_interval
         .saturating_mul(2)
         .clamp(PERIOD, Duration::from_secs(3));
+    let (mode, commands, rates) = ("monitor", [None::<u32>; 2], [None::<u32>; 2]);
+    #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+    let (mode, commands, rates) = if runtime.dry_run {
+        (mode, commands, rates)
+    } else {
+        let (commands, rates) = runtime.platform.control_status()?;
+        ("control", commands, rates.map(Some))
+    };
     let traffic = runtime.traffic();
     let now = Instant::now();
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?;
@@ -45,11 +53,16 @@ fn snapshot(
             .delay()
             .latest
             .filter(|d| now.saturating_duration_since(d.reported_at) <= max_age);
+        // The writer commits a command only after exact kernel readback.
+        let index = match dir {
+            Direction::Download => 0,
+            Direction::Upload => 1,
+        };
         Some(json!({
             "observed_kbps": observed,
             "proposed_kbps": delay.and_then(|_| shaper.rate_kbps()),
-            "commanded_kbps": null,
-            "verified_kbps": null,
+            "commanded_kbps": commands[index],
+            "verified_kbps": rates[index],
             "excess_delay_ms": delay.map(|d| d.delay_ms),
         }))
     };
@@ -61,7 +74,7 @@ fn snapshot(
             .count()
     });
     Ok(json!({
-        "version": 1, "instance": "unravel", "mode": "monitor", "seq": seq,
+        "version": 1, "instance": "unravel", "mode": mode, "seq": seq,
         "timestamp_ms": timestamp.as_millis(),
         "sample_age_ms": traffic.map(|t| now.duration_since(t.sampled_at).as_millis()),
         "reflectors_total": total,

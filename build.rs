@@ -13,7 +13,7 @@ fn main() {
             "cargo::warning=traffic control is unavailable on macOS; requested rate changes will be calculated but not applied"
         ),
         "freebsd" => println!(
-            "cargo::warning=FreeBSD supports read-only dummynet inspection and simulated rates only"
+            "cargo::warning=FreeBSD simulates rate changes unless explicitly built and configured for dummynet control"
         ),
         _ => {}
     }

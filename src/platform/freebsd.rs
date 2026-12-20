@@ -42,7 +42,14 @@ pub(crate) enum FreeBsdInterfaceStatsError {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Platform {}
+pub(crate) struct Platform {
+    #[cfg(feature = "dummynet-control")]
+    pub(crate) write_failed: tokio::sync::Notify,
+    #[cfg(feature = "dummynet-control")]
+    pub(super) stopping: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "dummynet-control")]
+    pub(super) writer: std::sync::Mutex<Option<super::control::Writer>>,
+}
 
 impl PlatformOps for Platform {
     type StatsError = FreeBsdInterfaceStatsError;
@@ -151,5 +158,8 @@ impl PlatformOps for Platform {
 }
 
 pub(crate) fn warn_platform_limitations() {
-    warn!("FreeBSD monitoring only. Rate metrics are simulated. Dummynet pipes stay unchanged.");
+    #[cfg(feature = "dummynet-control")]
+    warn!("Experimental dummynet control requires exclusive ownership of both pipes.");
+    #[cfg(not(feature = "dummynet-control"))]
+    warn!("FreeBSD monitor mode. Shaper rates are simulated.");
 }

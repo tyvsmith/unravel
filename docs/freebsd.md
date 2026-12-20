@@ -1,6 +1,6 @@
 # Monitor dummynet on FreeBSD
 
-Build with `cargo build --release --locked --no-default-features --features toml,irtt`. Keep your existing shaper and firewall rules. FreeBSD simulates every rate change, including the startup minimum. The daemon skips rate restoration on exit. It rejects `network.dummynet_control = true`.
+Build with `cargo build --release --locked --no-default-features --features toml,irtt`. Keep your existing shaper and firewall rules. The default build simulates every rate change, including the startup minimum. The daemon skips rate restoration on exit. It rejects `network.dummynet_control = true`.
 
 Use the [sample TOML](../dist/unravel.toml) with your own reflectors and replace its network table. Run `unravel --instance wan --config wan.toml --check-config` to check the file. This checks the configuration offline.
 
@@ -64,3 +64,18 @@ The daemon replaces `/var/run/unravel/status.json` (root:wheel, 0600) once per s
 Version 1 reports observed RX/TX and simulated proposals in decimal kbit/s. Each direction's proposal and signed excess delay stay null until the law reports delay. They expire together after twice the slower probe or traffic interval, bounded to 1–3 seconds. SQMA also accounts for its minimum change interval. Disabled directions, commanded and verified rates, health and unavailable samples are null. The reflector total counts active assignments, including those still starting.
 
 Read only while the service runs. Reject future timestamps, unknown sample age or a combined age above 3000 ms. Add `sample_age_ms` to the time since `timestamp_ms` (Unix milliseconds). The sequence restarts at zero per process.
+
+## Experimental control in an isolated VM
+
+The optional `dummynet-control` feature adds a CAKE writer for FreeBSD 15.1 amd64. Default builds omit it. Use a disposable VM with an existing, compatible CAKE module and exclusive shaper ownership. Stock FreeBSD does not supply this module.
+
+- Configure two distinct CAKE pipes on one interface. Route each direction through one dedicated queue. Direct pipe rules bypass CAKE.
+- Keep scheduler masks, delay, burst and profiles off. Use whole kbit/s with `1 <= minimum <= base <= maximum <= 4294967`. Set both maximum percentages. Each pipe and its internal FIFO must start at the configured base.
+- Set top-level `dry_run = false` and `network.dummynet_control = true`. The law must sample traffic at least twice per second. A dry run with control enabled fails validation.
+- Keep firewall rules, routing and the shaper fixed throughout the run. Stop before Apply, reload or failover. The os-cake lock covers cooperating wrapper operations only. Identical pipe replacement between reads can go undetected.
+
+The daemon checks both links, the FIFO pairings and queue settings around each change. The kernel replaces a whole link and resets credit. Each direction changes separately. Readback confirms configured bandwidth. Measure delivery separately.
+
+Control status uses `mode = "control"`. Each direction reports the last successful command in `commanded_kbps` (null until the first change), and the latest readback in `verified_kbps`. Proposal and interface counters retain their monitor meanings.
+
+On INT, TERM or sampler failure, the daemon stops new requests and attempts to restore both base rates while ownership checks still pass. A crash, conflicting update or failed write can leave reduced rates in place. Confirm the old process has exited, reapply the static shaper and verify both rates before restarting. Automatic recovery and safe coordination with OPNsense reloads remain unsupported.

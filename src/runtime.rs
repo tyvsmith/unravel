@@ -175,7 +175,7 @@ pub struct TrafficRates {
 }
 
 pub struct Runtime {
-    platform: Arc<Platform>,
+    pub(crate) platform: Arc<Platform>,
 
     sample_interval: Duration,
     traffic_tx: watch::Sender<Option<TrafficRates>>,
@@ -220,6 +220,12 @@ impl Runtime {
             .ok()
             .map(|stats| (Instant::now(), stats));
 
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if !self.dry_run && previous.is_none() {
+            self.platform.stop_law();
+            anyhow::bail!("initial traffic counters unavailable");
+        }
+
         let mut ticker = time::interval_at(
             time::Instant::now() + self.sample_interval,
             self.sample_interval,
@@ -232,10 +238,21 @@ impl Runtime {
                 _ = clock_ticker.tick() => {
                     if let Some(step) = clock.sample() {
                         warn!("Local clock stepped by {:.3} seconds", step.delta_secs);
+                        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+                        if !self.dry_run {
+                            self.platform.stop_law();
+                            anyhow::bail!("clock discontinuity during control");
+                        }
                         self.clock_steps_tx.send_replace(Some(step));
                     }
                 }
-                _ = ticker.tick() => self.sample_traffic(&mut previous, &mut generation).await,
+                _ = ticker.tick() => {
+                    self.sample_traffic(&mut previous, &mut generation).await;
+                    #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+                    if !self.dry_run && self.traffic().is_none() {
+                        anyhow::bail!("traffic sample invalid during control");
+                    }
+                },
             }
         }
     }
@@ -250,6 +267,10 @@ impl Runtime {
     }
 
     pub async fn restore_shaper(&self) -> anyhow::Result<()> {
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if !self.dry_run {
+            return self.platform.restore_base();
+        }
         let mut failures = Vec::new();
         for direction in [Direction::Download, Direction::Upload] {
             let Some(shaper) = self.shaper(direction) else {
@@ -264,6 +285,14 @@ impl Runtime {
 
         anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
         Ok(())
+    }
+
+    fn invalidate_traffic(&self) {
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if !self.dry_run {
+            self.platform.stop_law();
+        }
+        self.traffic_tx.send_replace(None);
     }
 
     async fn sample_traffic(
@@ -284,7 +313,7 @@ impl Runtime {
                     *generation = generation.wrapping_add(1);
                 }
 
-                self.traffic_tx.send_replace(None);
+                self.invalidate_traffic();
                 return;
             }
         };
@@ -292,20 +321,24 @@ impl Runtime {
         let now = Instant::now();
 
         let Some((last_at, last_stats)) = previous.replace((now, stats)) else {
-            self.traffic_tx.send_replace(None);
+            self.invalidate_traffic();
             return;
         };
 
         if stats.rx_bytes < last_stats.rx_bytes || stats.tx_bytes < last_stats.tx_bytes {
             *generation = generation.wrapping_add(1);
-            self.traffic_tx.send_replace(None);
+            self.invalidate_traffic();
             return;
         }
 
         let elapsed = now.duration_since(last_at).as_secs_f64();
 
-        if elapsed <= 0.0 {
-            self.traffic_tx.send_replace(None);
+        if elapsed <= 0.0
+            || (cfg!(target_os = "freebsd")
+                && !self.dry_run
+                && elapsed > 2.0 * self.sample_interval.as_secs_f64())
+        {
+            self.invalidate_traffic();
             return;
         }
 
@@ -407,6 +440,20 @@ impl Runtime {
             );
         }
 
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if !self.dry_run
+            && !self
+                .platform
+                .apply(
+                    &shaper.target,
+                    rate_kbps,
+                    self.traffic().map(|r| r.sampled_at),
+                    self.sample_interval * 2,
+                )
+                .inspect_err(|_| self.platform.write_failed.notify_one())?
+        {
+            return Ok(());
+        }
         if !Platform::SKIP_RATE_OPERATIONS {
             self.platform
                 .set_rate(&shaper.target, rate_kbps.round() as u64, self.dry_run)
@@ -440,10 +487,12 @@ async fn freebsd_simulates_without_calling_the_unsupported_setter() {
             MetricsSender::disabled(),
         );
         assert!(runtime.shaper(Direction::Upload).is_none());
-        runtime
-            .set_rate(Direction::Download, 25000.0)
-            .await
-            .unwrap();
+        let result = runtime.set_rate(Direction::Download, 25000.0).await;
+        if cfg!(feature = "dummynet-control") && !dry_run {
+            assert!(result.is_err(), "an unarmed writer must reject control");
+            continue;
+        }
+        result.unwrap();
         assert_eq!(
             runtime.shaper(Direction::Download).unwrap().rate_kbps(),
             Some(25000.0)
