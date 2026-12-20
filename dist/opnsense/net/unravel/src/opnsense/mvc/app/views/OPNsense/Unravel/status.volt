@@ -38,7 +38,7 @@ $(function () {
                 const b = data.bindings?.[dir] ?? {};
                 const s = sample[dir] ?? {};
                 const row = $('<tr>').appendTo('#directions');
-                for (const v of [dir, b.queue, b.pipe, b.expected, b.scheduler, s.observed_kbps,
+                for (const v of [dir, b.queue, b.pipe, b.expected, s.observed_kbps,
                                  s.proposed_kbps, s.commanded_kbps, s.verified_kbps, s.excess_delay_ms]) {
                     $('<td>').text(value(v)).appendTo(row);
                 }
@@ -57,14 +57,14 @@ $(function () {
         <table class="table table-condensed">
             <thead><tr>
                 <th>{{ lang._('Direction') }}</th><th>{{ lang._('Queue') }}</th><th>{{ lang._('Pipe') }}</th>
-                <th>{{ lang._('Expected scheduler') }}</th><th>{{ lang._('Live scheduler') }}</th>
+                <th>{{ lang._('Expected scheduler') }}</th>
                 <th>{{ lang._('Observed (kbit/s)') }}</th><th>{{ lang._('Proposed (kbit/s)') }}</th>
                 <th>{{ lang._('Last command (kbit/s)') }}</th>
                 <th>{{ lang._('Last successful readback (kbit/s)') }}</th><th>{{ lang._('Excess delay (ms)') }}</th>
             </tr></thead>
             <tbody id="directions"></tbody>
         </table>
-        <p>{{ lang._('Queue, pipe and expected scheduler reflect the configuration checked at startup. The live scheduler is unknown. Validate checks the queue, its mask and weight, and the scheduler type. Live scheduler parameters remain unknown.') }}</p>
+        <p>{{ lang._('Queue, pipe and expected scheduler reflect the configuration checked at startup. Validate checks the queue, its mask and weight, and the scheduler type. Status does not poll scheduler parameters.') }}</p>
         <p>{{ lang._('In monitor mode proposals are simulations. Observed traffic includes WAN traffic the shaper may drop. Readback shows the last successful check. The current rate may differ.') }}</p>
         <p>{{ lang._('Suspended means readings are hidden. If the service still shows running, stop it on the Service page to end rate control and probes.') }}</p>
     </div>

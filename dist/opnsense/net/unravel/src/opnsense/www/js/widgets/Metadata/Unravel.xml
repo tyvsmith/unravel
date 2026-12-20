@@ -15,7 +15,8 @@
             <unknown>Unknown</unknown>
             <unavailable>Unavailable</unavailable>
             <stale>Stale sample</stale>
-            <missing>Missing sample</missing>
+            <reason_missing>Missing sample</reason_missing>
+            <reason_invalid>Invalid sample</reason_invalid>
             <invalid>Invalid sample</invalid>
             <age>Sample age at refresh</age>
             <reason_pending_apply>Apply saved settings</reason_pending_apply>
@@ -45,7 +46,6 @@
             <commanded>Last command</commanded>
             <verified>Last successful readback</verified>
             <delay>Excess delay</delay>
-            <history>Last 15 minutes in this tab (kbit/s)</history>
         </translations>
     </unravel>
 </metadata>
