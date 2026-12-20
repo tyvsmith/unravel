@@ -2,7 +2,7 @@ name: FreeBSD Rust checks
 
 on:
   push:
-    branches: [master, "feat/**"]
+    branches: [master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -29,5 +29,5 @@ jobs:
           CC_x86_64_unknown_freebsd: gcc
         run: |
           for features in toml,irtt,lua-vendored toml,irtt,lua-vendored,dummynet-control; do
-            cargo clippy --locked --target x86_64-unknown-freebsd --no-default-features --features "$features" -- -D warnings
+            cargo clippy --locked --target x86_64-unknown-freebsd --all-targets --no-default-features --features "$features" -- -D warnings
           done
