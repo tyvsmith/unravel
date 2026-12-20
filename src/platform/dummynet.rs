@@ -146,7 +146,11 @@ pub(super) struct Topology {
 }
 
 #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-pub(super) fn topology(pipe: std::num::NonZeroU16, expected_bps: u32) -> io::Result<Topology> {
+pub(super) fn topology(
+    pipe: std::num::NonZeroU16,
+    queue: std::num::NonZeroU16,
+    expected_bps: u32,
+) -> io::Result<Topology> {
     let number = u32::from(pipe.get());
     let base = read_pair(number, |kind, id| {
         let mut buf = [0; REPLY_SIZE];
@@ -158,11 +162,7 @@ pub(super) fn topology(pipe: std::num::NonZeroU16, expected_bps: u32) -> io::Res
             "expected a CAKE scheduler with a dedicated internal flowset",
         ));
     }
-    let child = *base
-        .children
-        .iter()
-        .next()
-        .ok_or_else(|| invalid("missing queue"))?;
+    let child = u32::from(queue.get());
     require_child(&base, child)?;
     let mut buf = [0; REPLY_SIZE];
     let reply = request(&mut buf, DN_FS, child)?;
@@ -431,6 +431,10 @@ mod tests {
         queue[96..100].copy_from_slice(&100u32.to_ne_bytes());
         assert_eq!(queue_config(&queue, 17, 42).unwrap(), ("none", 100));
         assert!(queue_config(&queue, 17, 43).is_err());
+        assert!(
+            queue_config(&queue, 18, 42).is_err(),
+            "wrong queue on the expected pipe"
+        );
         queue[20] = 1;
         queue[36..40].fill(255);
         queue[51] = 4;

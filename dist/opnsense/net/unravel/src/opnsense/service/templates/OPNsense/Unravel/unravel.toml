@@ -27,6 +27,9 @@ measurement_fib = 0
 {% set pipe = helpers.getUUID(queue.pipe) %}
 {{ direction }}_interface = {{ helpers.physical_interface(cfg.interface)|tojson }}
 {{ direction }}_pipe = {{ pipe.number|int }}
+{% if cfg.control == '1' %}
+{{ direction }}_queue = {{ queue.number|int }}
+{% endif %}
 {{ direction }}_base_kbits = {{ cfg[direction ~ '_base']|int }}
 {{ direction }}_min_percent = {{ cfg[direction ~ '_min']|int }}
 {{ direction }}_max_percent = {{ cfg[direction ~ '_max']|int }}

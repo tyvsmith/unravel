@@ -14,7 +14,8 @@ a kernel module.
 1. Build the [FreeBSD port](../freebsd/README.md) with the matching OPNsense
    ports tree. Use the Lua build for both algorithms.
 2. In a clean OPNsense plugins checkout matching your test image, copy
-   this directory's `net/unravel` into `net/`. Install the matching daemon on the builder first. From the plugins root run
+   this directory's `net/unravel` into `net/`. Install the matching daemon on the builder first.
+   From the plugins root run
    `make -C net/unravel check package`. Keep the package in
    `net/unravel/work/pkg/` alongside the matching daemon package.
 3. Record SHA256 checksums on the builder and verify both files after
@@ -55,7 +56,8 @@ for guard stops and daemon errors.
 
 ## Experimental VM checks
 
-Build both packages with `UNRAVEL_CONTROL=yes`. Install
+Build both packages with `UNRAVEL_CONTROL=yes`. The plugin builder needs
+os-cake and the experimental daemon installed. Use
 `unravel-experimental` in place of the standard daemon on a fresh guest.
 The [writer requirements](../../docs/freebsd.md#experimental-control-in-an-isolated-vm)
 apply. Enable control only with exclusive ownership of both pipes.

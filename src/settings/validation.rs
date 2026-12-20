@@ -31,6 +31,8 @@ impl Settings {
         self.network.validate_rates(&mut report);
         if self.network.download_pipe.is_some()
             || self.network.upload_pipe.is_some()
+            || self.network.download_queue.is_some()
+            || self.network.upload_queue.is_some()
             || self.network.dummynet_control
         {
             if cfg!(target_os = "freebsd") {
@@ -68,6 +70,14 @@ impl NetworkSettings {
             if self.download_pipe.is_none() || self.upload_pipe.is_none() {
                 reject("dummynet_control", "control requires two pipes");
             }
+            if self.download_queue.is_none() || self.upload_queue.is_none() {
+                reject("dummynet_control", "control requires two queues");
+            } else if self.download_queue == self.upload_queue {
+                reject(
+                    "upload_queue",
+                    "download and upload queues must be distinct",
+                );
+            }
             for (field, minimum, base, maximum) in [
                 (
                     "download_base_kbits",
@@ -94,6 +104,8 @@ impl NetworkSettings {
                     );
                 }
             }
+        } else if self.download_queue.is_some() || self.upload_queue.is_some() {
+            reject("dummynet_control", "omit queue IDs in monitor mode");
         }
 
         if self.download_pipe.is_some() && self.download_pipe == self.upload_pipe {
@@ -297,6 +309,12 @@ mod tests {
             network.validate_dummynet(false, &mut report);
             report.is_empty()
         };
+        settings.network.download_queue = NonZeroU16::new(17);
+        assert!(
+            settings.validate().is_err(),
+            "queue alone cannot enable control"
+        );
+        settings.network.download_queue = None;
         settings.network.download_pipe = Some(NonZeroU16::MIN);
         assert!(!valid(&settings.network));
         settings.network.upload_pipe = settings.network.download_pipe;
@@ -335,6 +353,14 @@ mod tests {
         assert!(ShaperTarget::resolve(network, Direction::Upload).is_none());
         network.upload_interface = "wan0".into();
         network.upload_pipe = Some(NonZeroU16::MAX);
+        network.upload_max_percent = Some(100.0);
+        assert!(!valid(network), "missing both queues");
+        network.download_queue = NonZeroU16::new(17);
+        assert!(!valid(network), "missing upload queue");
+        network.upload_queue = network.download_queue;
+        assert!(!valid(network), "shared queue");
+        network.upload_queue = NonZeroU16::new(18);
+        network.upload_max_percent = None;
         assert!(!valid(network), "missing upload maximum");
         network.upload_max_percent = Some(100.0);
         assert_eq!(valid(network), cfg!(feature = "dummynet-control"));

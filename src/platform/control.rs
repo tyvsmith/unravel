@@ -21,6 +21,7 @@ pub(in crate::platform) struct Writer {
     _lock: File,
     socket: OwnedFd,
     pipes: [NonZeroU16; 2],
+    queues: [NonZeroU16; 2],
     topology: [Topology; 2],
     minimum: [f64; 2],
     maximum: [f64; 2],
@@ -44,7 +45,7 @@ fn log(mut event: Value) {
 
 // Exclude the wrapper during one transaction. Readers share this lock.
 // Stock IPFW and route changes still require separate coordination.
-fn cake_transaction() -> Result<File> {
+fn cake_transaction(restoring: bool) -> Result<File> {
     let lock = File::options()
         .read(true)
         .append(true)
@@ -52,7 +53,18 @@ fn cake_transaction() -> Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open("/var/run/cake-dnctl.lock")?;
-    lock.try_lock_shared()?;
+    let start = Instant::now();
+    loop {
+        match lock.try_lock_shared() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock)
+                if restoring && start.elapsed() < Duration::from_millis(200) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(lock)
 }
 
@@ -98,13 +110,25 @@ impl Platform {
         ];
         let base =
             [network.download_base_kbits, network.upload_base_kbits].map(|rate| rate as u32 * 1000);
-        let _transaction = cake_transaction()?;
-        let layout = [topology(pipes[0], base[0])?, topology(pipes[1], base[1])?];
+        let _transaction = cake_transaction(false)?;
+        let queues = [
+            network
+                .download_queue
+                .ok_or_else(|| io::Error::other("missing download queue"))?,
+            network
+                .upload_queue
+                .ok_or_else(|| io::Error::other("missing upload queue"))?,
+        ];
+        let layout = [
+            topology(pipes[0], queues[0], base[0])?,
+            topology(pipes[1], queues[1], base[1])?,
+        ];
         ensure!(layout[0].child != layout[1].child, "shared queue");
         let w = Writer {
             _lock: lock,
             socket,
             pipes,
+            queues,
             topology: layout,
             minimum: [network.download_min_kbits(), network.upload_min_kbits()],
             maximum: [
@@ -194,8 +218,17 @@ impl Platform {
         }
         let index = usize::from(t.direction == Direction::Upload);
         ensure!(t.pipe == Some(current.pipes[index]), "unexpected pipe");
+        // A rejected proposal or busy wrapper has not touched the pipes.
+        // Keep the writer for a separately locked, revalidated restore.
+        let _transaction = cake_transaction(false)
+            .inspect_err(|_| self.stopping.store(true, Ordering::Release))?;
+        if !(current.minimum[index]..=current.maximum[index]).contains(&kbps) {
+            self.stopping.store(true, Ordering::Release);
+            anyhow::bail!("invalid requested rate");
+        }
         let mut w = slot.take().ok_or_else(|| io::Error::other("disarmed"))?;
         if let Err(e) = w.change(t.direction, kbps) {
+            self.stopping.store(true, Ordering::Release);
             log(json!({"event":"abort","error":e.to_string()}));
             return Err(e);
         }
@@ -212,6 +245,7 @@ impl Platform {
             .lock()
             .map_err(|_| io::Error::other("poisoned writer"))?;
         let mut w = slot.take().ok_or_else(|| io::Error::other("disarmed"))?;
+        let _transaction = cake_transaction(true)?;
         w.phase = "restore";
         for (i, direction) in [Direction::Download, Direction::Upload]
             .into_iter()
@@ -220,7 +254,6 @@ impl Platform {
             w.change(direction, f64::from(w.base[i] / 1000))?;
         }
         ensure!(w.rates == w.base, "restore incomplete");
-        let _transaction = cake_transaction()?;
         w.verify()?;
         log(json!({"event":"done","verified_bps":w.pair(),"writes":w.seq}));
         Ok(())
@@ -247,7 +280,6 @@ impl Writer {
             .checked_mul(1000)
             .filter(|n| *n > 0)
             .ok_or_else(|| io::Error::other("unsupported link bandwidth"))?;
-        let _transaction = cake_transaction()?;
         self.verify()?;
         if rate == self.rates[i] {
             return Ok(());
@@ -285,7 +317,7 @@ impl Writer {
     fn verify(&self) -> Result<()> {
         for (i, pipe) in self.pipes.iter().enumerate() {
             ensure!(
-                topology(*pipe, self.rates[i])? == self.topology[i],
+                topology(*pipe, self.queues[i], self.rates[i])? == self.topology[i],
                 "pipe {pipe} changed"
             );
         }

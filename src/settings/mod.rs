@@ -159,6 +159,12 @@ pub(crate) struct NetworkSettings {
     /// Existing FreeBSD dummynet pipe ID for upload.
     #[schemars(range(max = 65535))]
     pub(crate) upload_pipe: Option<NonZeroU16>,
+    /// Dedicated dummynet queue on the download pipe during control.
+    #[schemars(range(max = 65535))]
+    pub(crate) download_queue: Option<NonZeroU16>,
+    /// Dedicated dummynet queue on the upload pipe during control.
+    #[schemars(range(max = 65535))]
+    pub(crate) upload_queue: Option<NonZeroU16>,
     /// Opt into experimental CAKE control on FreeBSD with exclusive pipe ownership.
     #[serde(default)]
     #[cfg_attr(not(all(target_os = "freebsd", feature = "dummynet-control")), schemars(extend("const" = false)))]

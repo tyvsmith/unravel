@@ -385,6 +385,8 @@ def render(data, plan, directory):
         network[direction + '_interface'] = plan['interface'] if target else 'none'
         if target:
             network[direction + '_pipe'] = target['pipe']
+            if control:
+                network[direction + '_queue'] = target['queue']
             for field, suffix in (('_base', '_kbits'), ('_min', '_percent'), ('_max', '_percent')):
                 network[direction + field + suffix] = int(settings[direction + field])
     protocol = settings['protocol']

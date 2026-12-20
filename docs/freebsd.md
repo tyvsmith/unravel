@@ -70,6 +70,7 @@ Read only while the service runs. Reject future timestamps, unknown sample age o
 The optional `dummynet-control` feature adds a CAKE writer for FreeBSD 15.1 amd64. Default builds omit it. Use a disposable VM with an existing, compatible CAKE module and exclusive shaper ownership. Stock FreeBSD does not supply this module.
 
 - Configure two distinct CAKE pipes on one interface. Route each direction through one dedicated queue. Direct pipe rules bypass CAKE.
+- Set `network.download_queue` and `network.upload_queue` to the distinct queue IDs (1–65535) on the corresponding pipes. The daemon refuses a replacement queue with a different ID, even on the same pipe. Omit queue IDs in monitor mode.
 - Keep scheduler masks, delay, burst and profiles off. Use whole kbit/s with `1 <= minimum <= base <= maximum <= 4294967`. Set both maximum percentages. Each pipe and its internal FIFO must start at the configured base.
 - Set top-level `dry_run = false` and `network.dummynet_control = true`. The law must sample traffic at least twice per second. A dry run with control enabled fails validation.
 - Keep firewall rules, routing and the shaper fixed throughout the run. Stop before Apply, reload or failover. The os-cake lock covers cooperating wrapper operations only. Identical pipe replacement between reads can go undetected.
