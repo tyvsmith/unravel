@@ -4,6 +4,7 @@
 use super::{NetworkSettings, Settings};
 use garde::{Path, Report};
 
+#[cfg(target_os = "freebsd")]
 pub(super) fn validate(settings: &Settings, report: &mut Report) {
     if settings.network.download_pipe.is_some()
         || settings.network.upload_pipe.is_some()
@@ -11,14 +12,7 @@ pub(super) fn validate(settings: &Settings, report: &mut Report) {
         || settings.network.upload_queue.is_some()
         || settings.network.dummynet_control
     {
-        if cfg!(target_os = "freebsd") {
-            settings.network.validate_dummynet(settings.dry_run, report);
-        } else {
-            report.append(
-                Path::new("network"),
-                garde::Error::new("dummynet settings require FreeBSD"),
-            );
-        }
+        settings.network.validate_dummynet(settings.dry_run, report);
     }
 }
 
@@ -145,6 +139,7 @@ mod tests {
         };
         settings.network.download_queue = NonZeroU16::new(17);
         assert!(!valid(&settings.network), "monitor mode forbids queue IDs");
+        #[cfg(target_os = "freebsd")]
         assert!(
             settings.validate().is_err(),
             "queue alone cannot enable control"
@@ -156,7 +151,8 @@ mod tests {
         assert!(!valid(&settings.network));
         settings.network.upload_pipe = Some(NonZeroU16::MAX);
         assert!(valid(&settings.network));
-        assert_eq!(settings.validate().is_ok(), cfg!(target_os = "freebsd"));
+        #[cfg(target_os = "freebsd")]
+        settings.validate().unwrap();
 
         for (direction, id) in [
             (Direction::Download, NonZeroU16::MIN),

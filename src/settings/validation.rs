@@ -12,6 +12,7 @@ use std::net::IpAddr;
 use super::ReflectorSettings;
 use super::{NetworkSettings, ObservabilitySettings, Settings};
 
+#[cfg(any(target_os = "freebsd", test))]
 mod dummynet;
 pub(crate) mod rules;
 
@@ -30,6 +31,7 @@ impl Settings {
         let mut report = Report::new();
         self.validate_into(&(), &mut Path::empty, &mut report);
         self.network.validate_rates(&mut report);
+        #[cfg(target_os = "freebsd")]
         dummynet::validate(self, &mut report);
         #[cfg(feature = "irtt")]
         self.reflectors.validate_endpoints(&mut report);

@@ -68,10 +68,6 @@ impl<'a> ValidatedConfig<'a> {
         settings.validate()?;
         if settings.output.status_file {
             anyhow::ensure!(
-                settings.dry_run || Platform::MONITOR_BY_DEFAULT,
-                "output.status_file requires monitoring mode or FreeBSD"
-            );
-            anyhow::ensure!(
                 instance == "unravel",
                 "output.status_file requires instance unravel"
             );
