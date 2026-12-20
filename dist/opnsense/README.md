@@ -11,6 +11,9 @@ a kernel module.
 
 ## Build and install
 
+Upgrade both packages together. Plugin 0.4 uses the `--binding` command
+from unRAVEL 0.7.0.20261220.
+
 1. Build the [FreeBSD port](../freebsd/README.md) with the matching OPNsense
    ports tree. Use the Lua build for both algorithms.
 2. In a clean OPNsense plugins checkout matching your test image, copy

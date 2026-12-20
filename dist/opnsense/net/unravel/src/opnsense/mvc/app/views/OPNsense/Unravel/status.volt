@@ -11,7 +11,7 @@ $(function () {
         const requested = performance.now();
         ajaxGet('/api/unravel/status/get', {}, function (data, status) {
             clearTimeout(expiry);
-            setTimeout(refresh, 2000);
+            setTimeout(refresh, 1000);
             if (status !== 'success' || data?.version !== 1 || !['monitor', 'control'].includes(data.mode) || (data.snapshot && data.snapshot.mode !== data.mode)) {
                 expire();
                 $('#health').text("{{ lang._('Status unavailable') }}");

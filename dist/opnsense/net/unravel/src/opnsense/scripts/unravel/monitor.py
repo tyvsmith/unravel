@@ -139,13 +139,13 @@ def recheck(plan, routes):
         inspect_rules(plan)
 
 
-def binding(pipe, queue):
+def binding(pipe, queue, error='inspection_failed'):
     try:
-        _, result = command([BINDING, '--binding', str(pipe), str(queue)])
+        _, result = command([BINDING, '--binding', str(pipe), str(queue)], error=error)
     except FileNotFoundError as exc:
         raise Rejected('binding_unavailable') from exc
     fields = result.split()
-    require(len(fields) == 4 and fields[3].isdigit(), 'inspection_failed')
+    require(len(fields) == 4 and fields[3].isdigit(), error)
     return fields
 
 
@@ -318,7 +318,7 @@ def at_static_rates(rates):
     require(len(rates) == 2, 'recovery_required')
     with cake_lock():
         for pipe, queue, expected in rates:
-            scheduler, _, _, rate = binding(pipe, queue)
+            scheduler, _, _, rate = binding(pipe, queue, error='recovery_required')
             require(scheduler == 'CAKE' and int(rate) > 0, 'recovery_required')
             if int(rate) != expected:
                 matched = False

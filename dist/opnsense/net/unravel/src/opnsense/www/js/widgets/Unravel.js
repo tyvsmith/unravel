@@ -6,7 +6,7 @@ const maxAge = 3000;
 export default class Unravel extends BaseWidget {
     constructor(config) {
         super(config);
-        this.tickTimeout = 2;
+        this.tickTimeout = 1;
         this.timeoutPeriod = 2000;
         this.retryLimit = 0;
     }
@@ -65,8 +65,6 @@ export default class Unravel extends BaseWidget {
         // The monotonic clock can pause in sleep. Compare each browser clock only to itself.
         const elapsed = Math.ceil(Math.max(performance.now() - start, Date.now() - wallStart));
         this.render(status, elapsed);
-        // Dashboard schedules the next tick after the request completes.
-        this.tickTimeout = Math.max(1, 2 - (performance.now() - start) / 1000);
     }
 
     /**

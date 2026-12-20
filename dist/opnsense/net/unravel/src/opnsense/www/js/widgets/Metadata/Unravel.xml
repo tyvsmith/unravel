@@ -37,7 +37,7 @@
             <reason_mask_mismatch>Mask mismatch</reason_mask_mismatch>
             <reason_rule_mismatch>Rule mismatch</reason_rule_mismatch>
             <reason_queue_mismatch>Queue mismatch</reason_queue_mismatch>
-            <reason_binding_unavailable>Binding helper unavailable</reason_binding_unavailable>
+            <reason_binding_unavailable>unRAVEL unavailable</reason_binding_unavailable>
             <reflectors>Active reflectors</reflectors>
             <download>Download</download>
             <upload>Upload</upload>
