@@ -310,6 +310,7 @@ mod tests {
             report.is_empty()
         };
         settings.network.download_queue = NonZeroU16::new(17);
+        assert!(!valid(&settings.network), "monitor mode forbids queue IDs");
         assert!(
             settings.validate().is_err(),
             "queue alone cannot enable control"

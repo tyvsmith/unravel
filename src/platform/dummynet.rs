@@ -433,7 +433,7 @@ mod tests {
         assert!(queue_config(&queue, 17, 43).is_err());
         assert!(
             queue_config(&queue, 18, 42).is_err(),
-            "wrong queue on the expected pipe"
+            "reply names another flowset"
         );
         queue[20] = 1;
         queue[36..40].fill(255);
