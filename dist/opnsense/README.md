@@ -71,10 +71,17 @@ before starting again. Never overwrite an unfamiliar pipe to clear a warning.
 
 ## Upgrade or remove
 
-Stop through **Service** first. Confirm the daemon exited and both
+For a planned upgrade or removal, stop through **Service** first. Confirm the daemon exited and both
 static limits are correct. Save the configuration and both matching
 packages before replacing either. For rollback, remove the plugin
 before the daemon, reinstall the prior pair and restore the matching
 configuration. Validate before restarting. To uninstall, run
 `pkg delete os-unravel` followed by `pkg delete unravel` or
 `pkg delete unravel-experimental` as appropriate.
+
+Removal continues even if cleanup fails. The uninstall hook asks the
+managed daemon to stop and checks the static rates. After a crash, the
+last limits can remain in effect even after the plugin disappears.
+If cleanup warns, confirm the controller has exited and verify the pipe
+assignments and both rates in the shaper. Reapply the saved static
+configuration only if those pipes still belong to this setup.

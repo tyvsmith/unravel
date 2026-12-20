@@ -1,3 +1,6 @@
-if [ -x /usr/local/opnsense/scripts/unravel/monitor.py ]; then
-    /usr/local/opnsense/scripts/unravel/monitor.py remove || exit 1
+# Cleanup can fail after a crash. Always let the administrator remove the plugin.
+if ! /usr/bin/timeout -k 2 55 /usr/local/opnsense/scripts/unravel/monitor.py remove; then
+    warning="os-unravel cleanup incomplete. Removal will continue. Check for a running controller and verify both static shaper rates."
+    echo "$warning" >&2 || :
+    /usr/bin/logger -t os-unravel "$warning" || :
 fi

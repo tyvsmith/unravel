@@ -529,12 +529,13 @@ def main(action):
     if action in ('status', 'diagnostics'):
         return status(action == 'diagnostics')
     require(action in ('boot', 'validate', 'reconfigure', 'start', 'stop', 'guard', 'remove'), 'invalid_action')
-    for attempt in range(2):
+    retries = {"remove": 35, "guard": 1}.get(action, 0)
+    for attempt in range(retries + 1):
         with open(LOCK, 'a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                if attempt or action not in ('guard', 'remove'):
+                if attempt == retries:
                     raise
             else:
                 result = operate(action)
@@ -559,7 +560,7 @@ if __name__ == '__main__':
     print(json.dumps(reply, allow_nan=False))
     if sys.argv[1:] == ['remove'] and reply['status'] != 'ok':
         if reply['reason'] == 'recovery_required':
-            print('Confirm the controller is stopped, reapply the static shaper and retry removal.', file=sys.stderr)
+            print('Confirm the controller is stopped, verify pipe ownership and reapply the saved static shaper if necessary.', file=sys.stderr)
         if reply['reason'] in ('startup_uncertain', 'unowned_service', 'config_changed'):
-            print('Verify service ownership before using service unravel onestop. Then retry removal.', file=sys.stderr)
+            print('Verify service ownership before using service unravel onestop.', file=sys.stderr)
         sys.exit(1)
