@@ -1,5 +1,5 @@
 PORTNAME=	unravel
-DISTVERSION=	0.7.0.20261219
+DISTVERSION=	0.7.0.20261220
 CATEGORIES=	net
 MASTER_SITES=
 MASTER_SITE_BACKUP=
@@ -33,15 +33,8 @@ CARGO_FEATURES+=	dummynet-control
 CONFLICTS_INSTALL=	unravel-experimental
 .endif
 
-# Keep the FreeBSD-only helper out of the default Cargo targets.
-pre-build:
-	${MKDIR} ${WRKSRC}/src/bin
-	${CP} ${FILESDIR}/unravel-binding.rs ${WRKSRC}/src/bin/
-
 do-install:
-	${MKDIR} ${STAGEDIR}${PREFIX}/libexec ${STAGEDIR}${DATADIR}
-	${INSTALL_PROGRAM} ${CARGO_TARGET_DIR}/${WITH_DEBUG:Ddebug:Urelease}/unravel-binding \
-		${STAGEDIR}${PREFIX}/libexec
+	${MKDIR} ${STAGEDIR}${DATADIR}
 	${INSTALL_PROGRAM} ${CARGO_TARGET_DIR}/${WITH_DEBUG:Ddebug:Urelease}/unravel \
 		${STAGEDIR}${PREFIX}/bin
 	${INSTALL} -m 0600 ${FILESDIR}/unravel.toml.sample \

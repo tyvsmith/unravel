@@ -1,4 +1,3 @@
 bin/unravel
 @(root,wheel,0600) etc/unravel.toml.sample
-libexec/unravel-binding
 %%DATADIR%%/cake.lua

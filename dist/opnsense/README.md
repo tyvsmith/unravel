@@ -46,7 +46,9 @@ not recommended static rates.
 
 Save, then open **Service** and select **Validate**. **Apply** starts
 or restarts an enabled service. **Stop** leaves the saved settings intact.
-Saving edits without applying can cause the guard to stop the service.
+Saving edits without applying can stop active control. Monitoring continues.
+Status uses the latest sample. Diagnostics and the control guard also check
+live routes and firewall rules.
 Boot startup is opt-in and applies only to monitoring.
 
 Use **Status** or the dashboard widget to inspect recent samples. Give
@@ -72,7 +74,7 @@ match the static limits, the plugin clears the session without a reload.
 For a completed control session with reduced or raised rates, the plugin
 checks that the process has exited and the saved settings, routes, rules
 and CAKE bindings still match. It makes at most one attempt to reload the
-applied shaper and IPFW configuration. This affects the entire shaper and
+applied shaper configuration. Firewall rules stay in place. This affects the entire shaper and
 can interrupt other traffic. It verifies both rates and leaves control
 stopped. Monitor sessions never trigger this reload.
 

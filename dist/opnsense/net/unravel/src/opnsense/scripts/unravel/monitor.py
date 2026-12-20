@@ -36,7 +36,7 @@ SNAPSHOT = RUN / 'status.json'
 PID = '/var/run/unravel.pid'
 LOCK = '/var/run/unravel.lock'
 CAKE_LOCK = Path('/var/run/cake-dnctl.lock')
-BINDING = '/usr/local/libexec/unravel-binding'
+BINDING = '/usr/local/bin/unravel'
 LAW = Path('/usr/local/share/unravel/cake.lua')
 RC = ['/usr/sbin/service', 'unravel']
 TRANSIENT = {'busy', 'timeout', 'inspection_failed', 'status_failed', 'output_limit', 'route_unknown'}
@@ -139,6 +139,16 @@ def recheck(plan, routes):
         inspect_rules(plan)
 
 
+def binding(pipe, queue):
+    try:
+        _, result = command([BINDING, '--binding', str(pipe), str(queue)])
+    except FileNotFoundError as exc:
+        raise Rejected('binding_unavailable') from exc
+    fields = result.split()
+    require(len(fields) == 4 and fields[3].isdigit(), 'inspection_failed')
+    return fields
+
+
 def preflight(plan):
     """Explicit actions check topology only. Scheduler parameters have no safe live query."""
     routes = inspect_routes(plan)
@@ -147,14 +157,7 @@ def preflight(plan):
     with cake_lock():
         inspect_rules(plan)
         for target in targets:
-            try:
-                _, result = command([BINDING, str(target['pipe']), str(target['queue'])],
-                                    error='inspection_failed')
-            except FileNotFoundError as exc:
-                raise Rejected('binding_unavailable') from exc
-            fields = result.split()
-            require(len(fields) == 4 and fields[3].isdigit(), 'inspection_failed')
-            scheduler, mask, weight, _ = fields
+            scheduler, mask, weight, _ = binding(target['pipe'], target['queue'])
             if scheduler == 'FQ_CODEL' and (target['expected'] == 'cake' or target['cake']):
                 raise Rejected('scheduler_fallback')
             require(scheduler == target['expected'].upper(), 'scheduler_mismatch')
@@ -254,11 +257,12 @@ def status(diagnostics=False):
         for direction, target in plan['targets'].items():
             result['bindings'][direction] = dict(pipe=target['pipe'], queue=target['queue'],
                                                 expected=target['expected'], scheduler=None)
-        require(record['routes'] == inspect_routes(plan), 'route_changed')
-        with cake_lock():
-            if diagnostics:
+        # Only diagnostics and the controller guard inspect the live forwarding path.
+        if diagnostics:
+            require(record['routes'] == inspect_routes(plan), 'route_changed')
+            with cake_lock():
                 result['counters'] = inspect_rules(plan)
-            read_snapshot(SNAPSHOT, plan['targets'], result)
+        read_snapshot(SNAPSHOT, plan['targets'], result)
         sample = result['snapshot']
         if sample is None:
             result.update(health='degraded', reason=result['snapshot_state'])
@@ -314,11 +318,9 @@ def at_static_rates(rates):
     require(len(rates) == 2, 'recovery_required')
     with cake_lock():
         for pipe, queue, expected in rates:
-            _, output = command([BINDING, str(pipe), str(queue)], error='recovery_required')
-            fields = output.split()
-            require(len(fields) == 4 and fields[0] == 'CAKE' and fields[3].isdigit()
-                    and int(fields[3]) > 0, 'recovery_required')
-            if fields[3] != str(expected):
+            scheduler, _, _, rate = binding(pipe, queue)
+            require(scheduler == 'CAKE' and int(rate) > 0, 'recovery_required')
+            if int(rate) != expected:
                 matched = False
     return matched
 
@@ -361,11 +363,10 @@ def recover(record):
             require(preflight(plan) == record['routes'], 'route_changed')
             # Persist before dispatch. A timeout cannot tell us whether configd ran.
             save_session(dict(record, reload_attempted=True))
-            for target in ('shaper', 'ipfw'):
-                recovery_plan(record)
-                _, reply = command(['/usr/local/sbin/configctl', target, 'reload'], 7,
-                                   error='recovery_required')
-                require(reply.strip() == 'OK', 'recovery_required')
+            recovery_plan(record)
+            _, reply = command(['/usr/local/sbin/configctl', 'shaper', 'reload'], 7,
+                               error='recovery_required')
+            require(reply.strip() == 'OK', 'recovery_required')
             attempted = True
         if attempted:
             require(preflight(recovery_plan(record)) == record['routes'], 'route_changed')
@@ -547,7 +548,7 @@ def operate(action):
         stop(running(), record)
         return 'stopped'
     if action == 'guard':
-        if record:
+        if record.get('rates'):
             state = status(diagnostics=True)
             if state['health'] == 'unknown':
                 return state['reason']
@@ -606,8 +607,6 @@ def main(action):
                     raise
             else:
                 result = operate(action)
-                if action == 'remove':
-                    os.unlink(LOCK)
                 if action != 'guard' or result not in TRANSIENT:
                     return {'status': 'ok', 'reason': result}
                 if attempt:

@@ -114,8 +114,7 @@ fn request(buf: &mut [u8; REPLY_SIZE], kind: u8, number: u32) -> io::Result<&[u8
 }
 
 #[cfg(target_os = "freebsd")]
-#[allow(dead_code)] // The port also imports this module in its binding helper.
-pub(super) fn binding(
+pub(crate) fn binding(
     pipe: std::num::NonZeroU16,
     queue: std::num::NonZeroU16,
 ) -> io::Result<(&'static str, &'static str, u32, u32)> {

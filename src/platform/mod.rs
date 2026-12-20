@@ -67,6 +67,8 @@ mod dummynet;
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 mod imp;
 
+#[cfg(target_os = "freebsd")]
+pub(crate) use dummynet::binding;
 pub(crate) use imp::{Platform, warn_platform_limitations};
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
