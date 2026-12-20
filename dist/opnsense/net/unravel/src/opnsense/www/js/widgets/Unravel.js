@@ -97,8 +97,8 @@ export default class Unravel extends BaseWidget {
         this.deadline = Date.now() + maxAge - age;
         this.expiry = setTimeout(() => this.hideCurrent(t.stale), maxAge - age);
         const summary = [t[healthy], reason, `${t.age} ${age} ms`];
-        if (s.reflectors_healthy != null) {
-            summary.push(`${t.reflectors} ${s.reflectors_healthy}/${s.reflectors_total}`);
+        if (s.reflectors_total != null) {
+            summary.push(`${t.reflectors} ${s.reflectors_total}`);
         }
         this.root.children().show().first().text(summary.filter(Boolean).join(' · '));
         const table = this.root.find('table').empty();

@@ -31,8 +31,7 @@ $(function () {
             $('#recovery').toggle(['startup_uncertain', 'unowned_service'].includes(data.reason));
             $('#rates').toggle(data.reason === 'recovery_required');
             $('#sample').text([data.snapshot_state, value(data.age_ms) + ' ms',
-                value(sample.reflectors_healthy) + '/' + value(sample.reflectors_total),
-                sample.reason, sample.last_error].filter(Boolean).join(' · '));
+                sample.reflectors_total == null ? null : "{{ lang._('Active reflectors') }} " + sample.reflectors_total].filter(Boolean).join(' · '));
             $('#directions').empty();
             for (const dir of ['download', 'upload']) {
                 const b = data.bindings?.[dir] ?? {};
