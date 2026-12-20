@@ -129,7 +129,7 @@ impl App {
         let dry_run = settings.dry_run
             || (Platform::MONITOR_BY_DEFAULT && !settings.network.dummynet_control);
         if dry_run {
-            info!("Monitoring mode active. Shaper rates are simulated.");
+            info!("*** MONITORING MODE ACTIVE — qdisc rates will NOT be changed ***");
         }
 
         let platform = Arc::new(Platform::default());
@@ -300,16 +300,8 @@ impl App {
         let mut restore_required = runtime.native_control();
         let result = tokio::select! {
             biased;
-            signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| {
-                if runtime.native_control() {
-                    eprintln!("Native CAKE signal INT");
-                }
-            }),
-            signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| {
-                if runtime.native_control() {
-                    eprintln!("Native CAKE signal TERM");
-                }
-            }),
+            signal = sigint.recv() => signal.context("SIGINT stream closed").map(|_| ()),
+            signal = sigterm.recv() => signal.context("SIGTERM stream closed").map(|_| ()),
             _ = runtime.platform.write_failed() => Err(anyhow::anyhow!("Native rate control stopped after writer error")),
             result = async {
                 restore_required = !dry_run || !Platform::MONITOR_BY_DEFAULT;
