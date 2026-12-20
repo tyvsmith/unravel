@@ -1,0 +1,3 @@
+#!/bin/sh
+# Only the controller can check the saved boot preference and validate the bindings.
+/usr/local/opnsense/scripts/unravel/monitor.py boot >/dev/null

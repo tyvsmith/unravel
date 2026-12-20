@@ -1,0 +1,117 @@
+<model>
+    <mount>//OPNsense/Unravel</mount>
+    <version>1.0.0</version>
+    <description>unRAVEL</description>
+    <items>
+        <enabled type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </enabled>
+        <boot type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </boot>
+        <control type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </control>
+        <interface type="InterfaceField">
+            <filters>
+                <enable>/^1$/</enable>
+            </filters>
+        </interface>
+        <law type="OptionField">
+            <Default>sqma</Default>
+            <Required>Y</Required>
+            <OptionValues>
+                <sqma>SQMA</sqma>
+                <cake>Bundled cake-autorate Lua (experimental)</cake>
+            </OptionValues>
+        </law>
+        <protocol type="OptionField">
+            <Default>icmp-echo</Default>
+            <Required>Y</Required>
+            <OptionValues>
+                <icmp-echo>ICMP echo</icmp-echo>
+                <icmp-timestamps>ICMP timestamps</icmp-timestamps>
+                <irtt>IRTT (UDP 2112)</irtt>
+            </OptionValues>
+        </protocol>
+        <reflectors type="TextField">
+            <Mask>/^[0-9.,]{1,95}$/D</Mask>
+            <ValidationMessage>Enter three to six distinct IPv4 addresses separated by commas.</ValidationMessage>
+        </reflectors>
+        <download_rule type="ModelRelationField">
+            <BlankDesc>Disabled</BlankDesc>
+            <Model>
+                <rules>
+                    <source>OPNsense.TrafficShaper.TrafficShaper</source>
+                    <items>rules.rule</items>
+                    <display>interface,direction,description</display>
+                    <display_format>%s %s %s</display_format>
+                    <filters>
+                        <enabled>/^1$/</enabled>
+                    </filters>
+                </rules>
+            </Model>
+        </download_rule>
+        <download_scheduler type="OptionField">
+            <Required>Y</Required>
+            <Default>cake</Default>
+            <OptionValues>
+                <fq_codel>FQ-CoDel</fq_codel>
+                <cake>CAKE (os-cake)</cake>
+            </OptionValues>
+        </download_scheduler>
+        <download_base type="IntegerField">
+            <MinimumValue>1</MinimumValue>
+            <MaximumValue>4294967</MaximumValue>
+        </download_base>
+        <download_min type="IntegerField">
+            <MinimumValue>1</MinimumValue>
+            <MaximumValue>100</MaximumValue>
+            <Default>20</Default>
+            <Required>Y</Required>
+        </download_min>
+        <download_max type="IntegerField">
+            <MinimumValue>100</MinimumValue>
+            <MaximumValue>1000</MaximumValue>
+        </download_max>
+        <upload_rule type="ModelRelationField">
+            <BlankDesc>Disabled</BlankDesc>
+            <Model>
+                <rules>
+                    <source>OPNsense.TrafficShaper.TrafficShaper</source>
+                    <items>rules.rule</items>
+                    <display>interface,direction,description</display>
+                    <display_format>%s %s %s</display_format>
+                    <filters>
+                        <enabled>/^1$/</enabled>
+                    </filters>
+                </rules>
+            </Model>
+        </upload_rule>
+        <upload_scheduler type="OptionField">
+            <Required>Y</Required>
+            <Default>cake</Default>
+            <OptionValues>
+                <fq_codel>FQ-CoDel</fq_codel>
+                <cake>CAKE (os-cake)</cake>
+            </OptionValues>
+        </upload_scheduler>
+        <upload_base type="IntegerField">
+            <MinimumValue>1</MinimumValue>
+            <MaximumValue>4294967</MaximumValue>
+        </upload_base>
+        <upload_min type="IntegerField">
+            <MinimumValue>1</MinimumValue>
+            <MaximumValue>100</MaximumValue>
+            <Default>20</Default>
+            <Required>Y</Required>
+        </upload_min>
+        <upload_max type="IntegerField">
+            <MinimumValue>100</MinimumValue>
+            <MaximumValue>1000</MaximumValue>
+        </upload_max>
+    </items>
+</model>

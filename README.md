@@ -61,9 +61,9 @@ You'll find Debian, RPM and Alpine packages on [GitHub Releases](https://github.
 
 If you'd rather build it yourself, run `cargo build --release --locked` with a current stable Rust toolchain and a C compiler.
 
-## FreeBSD monitoring
+## FreeBSD and OPNsense
 
-FreeBSD simulates rates and leaves the shaper unchanged, even with `dry_run = false`. [Optional pipe IDs](docs/freebsd.md) enable read-only dummynet inspection at startup and require root.
+The default FreeBSD build simulates rates and leaves the shaper unchanged. The [os-unravel plugin](dist/opnsense/README.md) adds native settings, service controls and status. Active CAKE control is experimental and restricted to isolated tests. [Optional pipe IDs](docs/freebsd.md) enable read-only dummynet inspection at startup and require root.
 
 ## Setting your rates
 

@@ -1,0 +1,47 @@
+<metadata>
+    <unravel>
+        <filename>Unravel.js</filename>
+        <endpoints>
+            <endpoint>/api/unravel/status/get</endpoint>
+        </endpoints>
+        <translations>
+            <title>unRAVEL</title>
+            <monitoring>Monitoring</monitoring>
+            <controlling>Controlling</controlling>
+            <disabled>Disabled</disabled>
+            <stopped>Stopped</stopped>
+            <suspended>Suspended</suspended>
+            <degraded>Degraded</degraded>
+            <unknown>Unknown</unknown>
+            <unavailable>Unavailable</unavailable>
+            <stale>Stale sample</stale>
+            <missing>Missing sample</missing>
+            <invalid>Invalid sample</invalid>
+            <age>Sample age at refresh</age>
+            <reason_route_mismatch>Route mismatch</reason_route_mismatch>
+            <reason_invalid_binding>Invalid binding</reason_invalid_binding>
+            <reason_scheduler_fallback>Scheduler fallback</reason_scheduler_fallback>
+            <reason_service_stopped>Service stopped</reason_service_stopped>
+            <reason_stale>Stale sample</reason_stale>
+            <reason_quorum_unknown>Reflector quorum unknown</reason_quorum_unknown>
+            <reason_quorum_lost>Reflector quorum lost</reason_quorum_lost>
+            <reason_heartbeat_gap>Heartbeat gap</reason_heartbeat_gap>
+            <reason_busy>Busy</reason_busy>
+            <reason_unexpected_exit>Unexpected exit</reason_unexpected_exit>
+            <reason_recovery_required>Check static rates before restarting</reason_recovery_required>
+            <reason_mask_mismatch>Mask mismatch</reason_mask_mismatch>
+            <reason_rule_mismatch>Rule mismatch</reason_rule_mismatch>
+            <reason_queue_mismatch>Queue mismatch</reason_queue_mismatch>
+            <reason_binding_unavailable>Binding helper unavailable</reason_binding_unavailable>
+            <reflectors>Healthy reflectors</reflectors>
+            <download>Download</download>
+            <upload>Upload</upload>
+            <observed>Observed</observed>
+            <proposed>Proposed limit</proposed>
+            <commanded>Last command</commanded>
+            <verified>Last successful readback</verified>
+            <delay>Excess delay</delay>
+            <history>Last 15 minutes in this tab (kbit/s)</history>
+        </translations>
+    </unravel>
+</metadata>

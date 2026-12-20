@@ -1,0 +1,78 @@
+# os-unravel for OPNsense
+
+This fork pairs a native OPNsense plugin with the FreeBSD build of unRAVEL.
+The standard package monitors one WAN. The daemon simulates rate changes
+and has no dummynet writer. Keep your static shaper enabled.
+
+**The experimental build is for isolated VMs only.** A firewall reload
+can replace a pipe between inspection and update. An interrupted writer
+can leave a reduced cap behind. Neither package creates rules or installs
+a kernel module.
+
+## Build and install
+
+1. Build the [FreeBSD port](../freebsd/README.md) with the matching OPNsense
+   ports tree. Use the Lua build for both algorithms.
+2. In a clean OPNsense plugins checkout matching your test image, copy
+   this directory's `net/unravel` into `net/`. Install the matching daemon on the builder first. From the plugins root run
+   `make -C net/unravel check package`. Keep the package in
+   `net/unravel/work/pkg/` alongside the matching daemon package.
+3. Record SHA256 checksums on the builder and verify both files after
+   transfer. Install the daemon first with `pkg add`, then install
+   `os-unravel`. Run `pkg check -s unravel os-unravel`. Leave
+   `unravel_enable` off in rc.conf. The plugin manages the service.
+4. For CAKE, install os-cake and the module matching the running kernel
+   separately. Confirm the overrides are active on the intended pipes.
+   The plugin checks the selected bindings. It cannot verify every
+   scheduler parameter or guarantee that traffic passes through them.
+
+## Configure
+
+Under **Services → Unravel → Settings**, enable unRAVEL and select one
+WAN. Supply three to six distinct IPv4 reflectors you may probe. Their
+routes and the default IPv4 route must use that WAN. Without a default
+route, each reflector needs an explicit route.
+
+Select the existing download and upload shaping rules. Use dedicated
+queues on separate unmasked pipes. For os-cake select CAKE over a saved
+FQ-CoDel pipe. Enter the static rates in kbit/s and the minimum and
+maximum as percentages of each base. Leave **Control CAKE rates** off.
+
+SQMA is the built-in default. The Lua option runs the bundled
+cake-autorate script. Neither algorithm selects the packet scheduler.
+Monitor proposals assume changes took effect. They are simulations,
+not recommended static rates.
+
+Save, then open **Service** and select **Validate**. **Apply** starts
+or restarts an enabled service. **Stop** leaves the saved settings intact.
+Saving edits without applying can cause the guard to stop the service.
+Boot startup is opt-in and applies only to monitoring.
+
+Use **Status** or the dashboard widget to inspect recent samples. Give
+operators only the permissions they need. Viewing status, editing settings
+and operating the service have separate privileges. Check the system log
+for guard stops and daemon errors.
+
+## Experimental VM checks
+
+Build both packages with `UNRAVEL_CONTROL=yes`. Install
+`unravel-experimental` in place of the standard daemon on a fresh guest.
+The [writer requirements](../../docs/freebsd.md#experimental-control-in-an-isolated-vm)
+apply. Enable control only with exclusive ownership of both pipes.
+Stop before changing any route, firewall rule or shaper setting.
+Avoid automatic reconfiguration, multi-WAN and failover.
+
+Configured bandwidth readback does not measure delivered throughput.
+After an unexpected exit, confirm the daemon is gone and check both
+static rates. Reapply the saved static shaper if necessary. Retry Stop
+before starting again. Never overwrite an unfamiliar pipe to clear a warning.
+
+## Upgrade or remove
+
+Stop through **Service** first. Confirm the daemon exited and both
+static limits are correct. Save the configuration and both matching
+packages before replacing either. For rollback, remove the plugin
+before the daemon, reinstall the prior pair and restore the matching
+configuration. Validate before restarting. To uninstall, run
+`pkg delete os-unravel` followed by `pkg delete unravel` or
+`pkg delete unravel-experimental` as appropriate.

@@ -1,0 +1,9 @@
+<menu>
+    <Services>
+        <Unravel cssClass="fa fa-tachometer fa-fw">
+            <Status order="10" url="/ui/unravel/index/status"/>
+            <Settings order="20" url="/ui/unravel/index/settings"/>
+            <Service order="30" url="/ui/unravel/index/service"/>
+        </Unravel>
+    </Services>
+</menu>

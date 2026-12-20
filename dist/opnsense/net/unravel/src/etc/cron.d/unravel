@@ -1,0 +1,2 @@
+# Recheck running controllers when a route event was missed or preceded the change.
+* * * * * root test ! -f /var/run/unravel/unravel.json || /usr/local/sbin/configctl -d unravel guard >/dev/null

@@ -1,0 +1,2 @@
+Monitor WAN latency and preview rate changes with unRAVEL.
+Rate control requires a compatible daemon and two dedicated CAKE pipes.

@@ -1,0 +1,46 @@
+# Managed by os-unravel
+{% if helpers.exists('OPNsense.Unravel.enabled') and OPNsense.Unravel.enabled == '1' %}
+{% set cfg = OPNsense.Unravel %}
+dry_run = {{ 'false' if cfg.control == '1' else 'true' }}
+
+[output]
+folder = "/var/db/unravel"
+suppress_statistics = true
+status_file = true
+
+[law]
+{% if cfg.law == 'cake' %}
+name = "script"
+[law.script]
+path = "/usr/local/share/unravel/cake.lua"
+{% else %}
+name = "sqma"
+{% endif %}
+
+[network]
+dummynet_control = {{ 'true' if cfg.control == '1' else 'false' }}
+measurement_fib = 0
+{% for direction in ['download', 'upload'] %}
+{% if cfg[direction ~ '_rule'] %}
+{% set rule = helpers.getUUID(cfg[direction ~ '_rule']) %}
+{% set queue = helpers.getUUID(rule.target) %}
+{% set pipe = helpers.getUUID(queue.pipe) %}
+{{ direction }}_interface = {{ helpers.physical_interface(cfg.interface)|tojson }}
+{{ direction }}_pipe = {{ pipe.number|int }}
+{{ direction }}_base_kbits = {{ cfg[direction ~ '_base']|int }}
+{{ direction }}_min_percent = {{ cfg[direction ~ '_min']|int }}
+{{ direction }}_max_percent = {{ cfg[direction ~ '_max']|int }}
+{% else %}
+{{ direction }}_interface = "none"
+{% endif %}
+{% endfor %}
+
+[reflectors]
+{% set hosts = (cfg.reflectors|default('')).split(',') %}
+num_reflectors = {{ hosts|length }}
+{% for host in hosts %}
+[[reflectors.entries]]
+protocol = {{ cfg.protocol|tojson }}
+endpoint = {{ (host ~ (':2112' if cfg.protocol == 'irtt' else ''))|tojson }}
+{% endfor %}
+{% endif %}

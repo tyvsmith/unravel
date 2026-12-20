@@ -1,0 +1,99 @@
+<form>
+    <field>
+        <id>unravel.enabled</id>
+        <label>Enable unRAVEL</label>
+        <type>checkbox</type>
+        <help>Allow manual start. Save settings here, then apply them on the Service page. Reboot leaves the service stopped unless monitor startup is enabled.</help>
+    </field>
+    <field>
+        <id>unravel.boot</id>
+        <label>Start monitoring at boot</label>
+        <type>checkbox</type>
+        <help>Requires Enable unRAVEL. Boot skips startup when rate control is selected.</help>
+    </field>
+    <field>
+        <id>unravel.control</id>
+        <label>Control CAKE rates</label>
+        <type>checkbox</type>
+        <help>Experimental. Use only in an isolated VM. Control requires the experimental daemon and two dedicated CAKE pipes at the configured base rates. Stop before changing the shaper or WAN.</help>
+    </field>
+    <field>
+        <id>unravel.interface</id>
+        <label>WAN</label>
+        <type>dropdown</type>
+        <help>Use the interface carrying all reflector routes and the IPv4 default route, if present. Without a default, each reflector needs an explicit route.</help>
+    </field>
+    <field>
+        <id>unravel.law</id>
+        <label>Rate algorithm</label>
+        <type>dropdown</type>
+        <help>The algorithm proposes rates independently of the packet scheduler. Lua requires the bundled law.</help>
+    </field>
+    <field>
+        <id>unravel.protocol</id>
+        <label>Probe protocol</label>
+        <type>dropdown</type>
+    </field>
+    <field>
+        <id>unravel.reflectors</id>
+        <label>Reflectors</label>
+        <type>text</type>
+        <help>Enter three to six distinct unicast IPv4 addresses separated by commas without spaces. Use only endpoints you may probe.</help>
+    </field>
+    <field>
+        <id>unravel.download_rule</id>
+        <label>Download rule</label>
+        <type>dropdown</type>
+        <help>Choose an existing all-traffic WAN rule for an enabled queue. Rate control requires both directions.</help>
+    </field>
+    <field>
+        <id>unravel.download_scheduler</id>
+        <label>Download scheduler</label>
+        <type>dropdown</type>
+        <help>Select CAKE only for an os-cake override of a saved FQ-CoDel pipe.</help>
+    </field>
+    <field>
+        <id>unravel.download_base</id>
+        <label>Download base (kbit/s)</label>
+        <type>text</type>
+    </field>
+    <field>
+        <id>unravel.download_min</id>
+        <label>Download minimum (% of base)</label>
+        <type>text</type>
+    </field>
+    <field>
+        <id>unravel.download_max</id>
+        <label>Download maximum (% of base)</label>
+        <type>text</type>
+        <help>Required for every selected direction. Use 100 to 1000 percent.</help>
+    </field>
+    <field>
+        <id>unravel.upload_rule</id>
+        <label>Upload rule</label>
+        <type>dropdown</type>
+        <help>Choose an existing all-traffic WAN rule for an enabled queue. Rate control requires both directions.</help>
+    </field>
+    <field>
+        <id>unravel.upload_scheduler</id>
+        <label>Upload scheduler</label>
+        <type>dropdown</type>
+        <help>Select CAKE only for an os-cake override of a saved FQ-CoDel pipe.</help>
+    </field>
+    <field>
+        <id>unravel.upload_base</id>
+        <label>Upload base (kbit/s)</label>
+        <type>text</type>
+    </field>
+    <field>
+        <id>unravel.upload_min</id>
+        <label>Upload minimum (% of base)</label>
+        <type>text</type>
+    </field>
+    <field>
+        <id>unravel.upload_max</id>
+        <label>Upload maximum (% of base)</label>
+        <type>text</type>
+        <help>Required for every selected direction. Use 100 to 1000 percent.</help>
+    </field>
+</form>

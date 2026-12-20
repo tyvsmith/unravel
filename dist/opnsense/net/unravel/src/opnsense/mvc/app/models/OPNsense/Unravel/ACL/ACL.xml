@@ -1,0 +1,28 @@
+<acl>
+    <page-services-unravel-read>
+        <name>Services: Unravel: View status</name>
+        <patterns>
+            <pattern>ui/unravel/index/status</pattern>
+            <pattern>api/unravel/status/get</pattern>
+            <pattern>api/unravel/status/diagnostics</pattern>
+        </patterns>
+    </page-services-unravel-read>
+    <page-services-unravel-edit>
+        <name>Services: Unravel: Edit settings</name>
+        <patterns>
+            <pattern>ui/unravel/index/settings</pattern>
+            <pattern>api/unravel/settings/get</pattern>
+            <pattern>api/unravel/settings/set</pattern>
+        </patterns>
+    </page-services-unravel-edit>
+    <page-services-unravel-operate>
+        <name>Services: Unravel: Operate service</name>
+        <patterns>
+            <pattern>ui/unravel/index/service</pattern>
+            <pattern>api/unravel/service/validate</pattern>
+            <pattern>api/unravel/service/reconfigure</pattern>
+            <pattern>api/unravel/service/start</pattern>
+            <pattern>api/unravel/service/stop</pattern>
+        </patterns>
+    </page-services-unravel-operate>
+</acl>
