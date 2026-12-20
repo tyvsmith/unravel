@@ -155,19 +155,24 @@ pub(crate) struct NetworkSettings {
 
     /// Existing FreeBSD dummynet pipe ID for download.
     #[schemars(range(max = 65535))]
+    #[cfg_attr(not(target_os = "freebsd"), serde(skip))]
     pub(crate) download_pipe: Option<NonZeroU16>,
     /// Existing FreeBSD dummynet pipe ID for upload.
     #[schemars(range(max = 65535))]
+    #[cfg_attr(not(target_os = "freebsd"), serde(skip))]
     pub(crate) upload_pipe: Option<NonZeroU16>,
     /// Dedicated dummynet queue on the download pipe during control.
     #[schemars(range(max = 65535))]
+    #[cfg_attr(not(target_os = "freebsd"), serde(skip))]
     pub(crate) download_queue: Option<NonZeroU16>,
     /// Dedicated dummynet queue on the upload pipe during control.
     #[schemars(range(max = 65535))]
+    #[cfg_attr(not(target_os = "freebsd"), serde(skip))]
     pub(crate) upload_queue: Option<NonZeroU16>,
     /// Opt into experimental CAKE control on FreeBSD with exclusive pipe ownership.
     #[serde(default)]
     #[cfg_attr(not(all(target_os = "freebsd", feature = "dummynet-control")), schemars(extend("const" = false)))]
+    #[cfg_attr(not(target_os = "freebsd"), serde(skip))]
     pub(crate) dummynet_control: bool,
 
     #[serde(default)]
@@ -286,6 +291,7 @@ pub(crate) struct OutputSettings {
     pub(crate) suppress_statistics: bool,
     /// Publish monitor status once per second in /var/run/unravel/status.json.
     /// Requires instance unravel. The output folder only affects statistics and law state.
+    #[cfg_attr(not(target_os = "freebsd"), serde(skip))]
     pub(crate) status_file: bool,
 }
 
