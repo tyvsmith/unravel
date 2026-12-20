@@ -1,0 +1,32 @@
+name: FreeBSD Rust checks
+
+on:
+  push:
+    branches: [master, feat/opnsense-cake]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
+        with:
+          target: x86_64-unknown-freebsd
+          cache: false
+      # Only type-check Rust here. The port builds and links Lua natively.
+      - name: Check both port feature sets
+        env:
+          CC_x86_64_unknown_freebsd: gcc
+        run: |
+          for features in toml,irtt,lua-vendored toml,irtt,lua-vendored,dummynet-control; do
+            cargo check --locked --target x86_64-unknown-freebsd --no-default-features --features "$features"
+          done
