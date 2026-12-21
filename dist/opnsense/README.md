@@ -69,6 +69,12 @@ apply. Enable control only with exclusive ownership of both pipes.
 Stop before changing any route, firewall rule or shaper setting.
 Avoid automatic reconfiguration, multi-WAN and failover.
 
+If only download capacity varies, set both upload limits to 100% of a
+sustainable static rate. This keeps SQMA from starting upload below that
+rate and dropping more packets as it ramps up under load. Download stays
+adaptive. If upload capacity falls below the static rate, this setup
+cannot reduce the upload cap to control latency.
+
 Configured bandwidth readback does not measure delivered throughput.
 The daemon checks both pipes once per second even when rates stay
 constant. If verification fails, it stops without restoring the rates
