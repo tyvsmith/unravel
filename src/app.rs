@@ -370,6 +370,19 @@ impl PreparedWorkers {
             #[cfg(all(feature = "ubus", unix))]
             status,
         } = self;
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if runtime.native_control() && status_file.is_none() {
+            // Standalone control needs the same checks without a status publisher.
+            let runtime = Arc::clone(&runtime);
+            workers.spawn(async move {
+                loop {
+                    if let Err(err) = runtime.platform.control_status() {
+                        return ("CAKE verification", Err(err));
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            });
+        }
         if let Some(file) = status_file {
             let runtime = Arc::clone(&runtime);
             workers.spawn(async move { ("status file", file.run(runtime).await) });

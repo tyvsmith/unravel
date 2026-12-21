@@ -310,7 +310,7 @@ def base_rates(plan):
             for direction, target in plan['targets'].items()]
 
 
-def at_static_rates(rates):
+def at_rates(rates):
     # Check the session's original pipes even if the saved settings have changed.
     if not rates:
         return True
@@ -326,7 +326,7 @@ def at_static_rates(rates):
 
 
 def require_static_rates(rates):
-    require(at_static_rates(rates), 'recovery_required')
+    require(at_rates(rates), 'recovery_required')
 
 
 def shaper_digest(data):
@@ -349,11 +349,23 @@ def recovery_plan(record):
     return plan
 
 
+def require_last_rates(record, plan):
+    # Cron can take a minute to notice a crash. Never reload over a later edit.
+    raw = json.loads(private_file(SNAPSHOT), object_pairs_hook=unique_fields)
+    sample = project(raw, plan['targets'], 'control')
+    age = time.time_ns() // 1_000_000 - sample['timestamp_ms']
+    require(record.get('control_session') and raw.get('control_session') == record['control_session']
+            and 0 <= age <= 90000 and sample['last_error'] is None, 'recovery_required')
+    rates = [[target['pipe'], target['queue'], sample[direction]['verified_kbps'] * 1000]
+             for direction, target in plan['targets'].items()]
+    require(at_rates(rates), 'recovery_required')
+
+
 def recover(record):
     require_stopped('unowned_service')
     attempted = record.get('reload_attempted')
     try:
-        if not at_static_rates(record['rates']):
+        if not at_rates(record['rates']):
             require(not attempted, 'recovery_required')
             plan = recovery_plan(record)
             # Reject a monitor-only daemon installed since the crash.
@@ -363,7 +375,7 @@ def recover(record):
             require(preflight(plan) == record['routes'], 'route_changed')
             # Persist before dispatch. A timeout cannot tell us whether configd ran.
             save_session(dict(record, reload_attempted=True))
-            recovery_plan(record)
+            require_last_rates(record, recovery_plan(record))
             _, reply = command(['/usr/local/sbin/configctl', 'shaper', 'reload'], 7,
                                error='recovery_required')
             require(reply.strip() == 'OK', 'recovery_required')
@@ -468,7 +480,11 @@ def wait_for_publisher(plan, since):
             raw = json.loads(private_file(SNAPSHOT).decode('utf-8'), object_pairs_hook=unique_fields)
             sample = project(raw, plan['targets'], plan['mode'])
             if since <= sample['timestamp_ms'] <= time.time_ns() // 1_000_000:
-                return
+                if plan['mode'] == 'control':
+                    session = raw.get('control_session')
+                    require(isinstance(session, str) and re.fullmatch('[0-9a-f]{16}', session), 'invalid_snapshot')
+                    return session
+                return None
         except FileNotFoundError:
             pass
         time.sleep(0.1)
@@ -498,13 +514,13 @@ def start(candidate, plan, digest, routes):
         require(process, 'startup_failed')
         pending.update(process)
         save_session(pending)
-        wait_for_publisher(plan, since)
+        session = wait_for_publisher(plan, since)
         recheck(plan, routes)
         data, current = read_plan()
         require(running() == process and plan == current, 'startup_changed')
         require(hashlib.sha256(private_file(CONFIG)).hexdigest() == digest, 'config_changed')
         save_session(dict(process, plan=fingerprint(plan), routes=routes, file=digest, rates=pending['rates'],
-                          shaper=shaper_digest(data) if pending['rates'] else None))
+                          control_session=session, shaper=shaper_digest(data) if pending['rates'] else None))
     except Exception as exc:
         # An interrupted service command can leave a descendant still starting.
         if not process and reason(exc) == 'timeout':

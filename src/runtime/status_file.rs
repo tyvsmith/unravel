@@ -92,6 +92,24 @@ pub(crate) struct StatusFile {
     law_interval: Duration,
 }
 
+// Move cleanup with the in-flight publish so cancellation cannot leave a
+// late snapshot behind. Only an abrupt exit should leave crash evidence.
+struct Publisher {
+    file: StatusFile,
+    control: bool,
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        if self.control
+            && let Err(err) = fs::unlinkat(&self.file.dir, NAME, AtFlags::empty())
+            && err != Errno::NOENT
+        {
+            log::error!("Cannot clear control snapshot: {err}");
+        }
+    }
+}
+
 impl StatusFile {
     const FOLDER: &str = "/var/run/unravel";
 
@@ -176,22 +194,35 @@ impl StatusFile {
         result
     }
 
-    pub(crate) async fn run(mut self, runtime: Arc<Runtime>) -> anyhow::Result<()> {
+    pub(crate) async fn run(self, runtime: Arc<Runtime>) -> anyhow::Result<()> {
+        let mut publisher = Publisher {
+            file: self,
+            control: runtime.native_control(),
+        };
         let mut ticker = time::interval(PERIOD);
         ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let session = publisher
+            .control
+            .then(|| format!("{:016x}", fastrand::u64(..)));
         let mut seq = 0;
         loop {
             ticker.tick().await;
-            let bytes = serde_json::to_vec(&snapshot(
+            let mut sample = snapshot(
                 &runtime,
-                &self.applied.borrow(),
+                &publisher.file.applied.borrow(),
                 seq,
-                self.law_interval,
-            )?)?;
+                publisher.file.law_interval,
+            )?;
+            if let Some(id) = &session {
+                sample["control_session"] = json!(id);
+            }
+            let bytes = serde_json::to_vec(&sample)?;
             // Only one write in flight. Aborting the worker never waits on disk
             // or leaves the runtime's metrics sender in the blocking pool.
-            self =
-                tokio::task::spawn_blocking(move || self.publish(&bytes).map(|()| self)).await??;
+            publisher = tokio::task::spawn_blocking(move || {
+                publisher.file.publish(&bytes).map(|()| publisher)
+            })
+            .await??;
             seq += 1;
         }
     }

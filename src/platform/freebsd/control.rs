@@ -155,11 +155,21 @@ impl Platform {
         Ok(())
     }
     pub(crate) fn control_status(&self) -> Result<([Option<u32>; 2], [u32; 2])> {
-        let slot = self
+        let mut slot = self
             .writer
             .lock()
             .map_err(|_| io::Error::other("poisoned writer"))?;
         let writer = slot.as_ref().ok_or_else(|| io::Error::other("disarmed"))?;
+        // Idle laws may skip proposals indefinitely. Verify the pair before
+        // reporting it. A busy lock still permits a rechecked restore.
+        let _transaction = cake_transaction(false)
+            .inspect_err(|_| self.stopping.store(true, Ordering::Release))?;
+        if let Err(error) = writer.verify() {
+            self.stopping.store(true, Ordering::Release);
+            *slot = None;
+            log(json!({"event":"abort","error":error.to_string()}));
+            return Err(error);
+        }
         Ok((
             writer.verified_commands_kbps,
             writer.rates.map(|rate| rate / 1000),

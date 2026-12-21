@@ -70,13 +70,22 @@ Stop before changing any route, firewall rule or shaper setting.
 Avoid automatic reconfiguration, multi-WAN and failover.
 
 Configured bandwidth readback does not measure delivered throughput.
+The daemon checks both pipes once per second even when rates stay
+constant. If verification fails, it stops without restoring the rates
+and removes its control snapshot.
+
 After a controller crash, the guard runs within a minute under normal
 cron operation. Uninstall also checks for a crash. If both rates already
 match the static limits, the plugin clears the session without a reload.
 
 For a completed control session with reduced or raised rates, the plugin
 checks that the process has exited and the saved settings, routes, rules
-and CAKE bindings still match. It makes at most one attempt to reload the
+and CAKE bindings still match. Both live rates must match the last verified
+pair from the same control session. A missing snapshot or one older than
+90 seconds blocks recovery. This allows one minute for cron plus scheduling
+delay. A change after the final check can still race the reload.
+
+The plugin makes at most one attempt to reload the
 applied shaper configuration. Firewall rules stay in place. This affects the entire shaper and
 can interrupt other traffic. It verifies both rates and leaves control
 stopped. Monitor sessions never trigger this reload.
