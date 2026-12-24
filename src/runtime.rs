@@ -4,6 +4,9 @@
 
 pub(crate) mod status_file;
 
+// Keep the writer watchdog independent of the control law’s cadence.
+pub(crate) const MAX_SAMPLE_AGE: Duration = Duration::from_secs(1);
+
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -128,9 +131,13 @@ impl Shaper {
                 network.upload_max_kbits(),
             ),
         };
-        platform.validate_shaper(&target).await?;
+        #[cfg(target_os = "freebsd")]
+        let device = &target;
+        #[cfg(not(target_os = "freebsd"))]
+        let device = target.interface.as_str();
+        platform.validate_shaper(device).await?;
         let wire_packet_bytes = platform
-            .wire_packet_bytes(&target)
+            .wire_packet_bytes(device)
             .await
             .unwrap_or_else(|error| {
                 warn!(
@@ -333,9 +340,7 @@ impl Runtime {
 
         let elapsed = now.duration_since(last_at).as_secs_f64();
 
-        if elapsed <= 0.0
-            || (self.native_control() && elapsed > 2.0 * self.sample_interval.as_secs_f64())
-        {
+        if elapsed <= 0.0 || (self.native_control() && elapsed > MAX_SAMPLE_AGE.as_secs_f64()) {
             self.invalidate_traffic();
             return;
         }
@@ -448,23 +453,18 @@ impl Runtime {
 
         #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
         if self.native_control()
-            && !self
-                .platform
-                .apply(
-                    &shaper.target,
-                    rate_kbps,
-                    self.traffic().map(|r| r.sampled_at),
-                    self.sample_interval * 2,
-                )
-                .inspect_err(|_| self.platform.write_failure.notify_one())?
+            && !self.platform.set_control_rate(
+                &shaper.target,
+                rate_kbps,
+                self.traffic().map(|r| r.sampled_at),
+            )?
         {
             return Ok(());
         }
-        if !Platform::MONITOR_BY_DEFAULT {
-            self.platform
-                .set_rate(&shaper.target, rate_kbps.round() as u64, self.dry_run)
-                .await?;
-        }
+        #[cfg(not(target_os = "freebsd"))]
+        self.platform
+            .set_rate(shaper.interface(), rate_kbps.round() as u64, self.dry_run)
+            .await?;
         shaper.rate.send_replace(Some(rate_kbps));
         self.metrics.send(Metric::rate(direction, rate_kbps));
 

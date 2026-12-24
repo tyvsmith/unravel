@@ -11,6 +11,45 @@ use log::{info, warn};
 
 use crate::platform::{InterfaceStats, PlatformOps, ShaperTarget};
 
+#[path = "freebsd/routes.rs"]
+mod routes;
+#[path = "freebsd/watchdog.rs"]
+mod watchdog;
+
+/// Short-lived shaper operations use the same kernel checks as the daemon.
+pub(crate) fn shaper_command(mut args: impl Iterator<Item = String>) -> anyhow::Result<bool> {
+    match args.next().as_deref() {
+        Some("--watchdog") if args.next().is_none() => watchdog::run()?,
+        Some("--routes") => {
+            let (Some(interface), Some(hosts), None) = (args.next(), args.next(), args.next())
+            else {
+                anyhow::bail!("expected interface and hosts")
+            };
+            let hosts: Vec<std::net::Ipv4Addr> = serde_json::from_str(&hosts)?;
+            let result = match routes::inspect(&interface, &hosts) {
+                Ok(routes) => serde_json::json!({"routes":routes}),
+                Err(error) => serde_json::json!({"error":error}),
+            };
+            println!("{result}");
+        }
+        Some("--bindings") => {
+            let (Some(query), None) = (args.next(), args.next()) else {
+                anyhow::bail!("expected --bindings query");
+            };
+            super::dummynet::bindings(&query)?;
+        }
+        #[cfg(feature = "dummynet-control")]
+        Some("--restore") => {
+            let (Some(path), Some(request), None) = (args.next(), args.next(), args.next()) else {
+                anyhow::bail!("expected --restore config request");
+            };
+            Platform::recover(path.as_ref(), &request)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FreeBsdInterfaceStatsError {
     #[error("interface name contains a NUL byte")]
@@ -44,11 +83,24 @@ pub(crate) enum FreeBsdInterfaceStatsError {
 #[derive(Debug, Default)]
 pub(crate) struct Platform {
     #[cfg(feature = "dummynet-control")]
-    pub(crate) write_failure: tokio::sync::Notify,
+    write_failure: tokio::sync::Notify,
     #[cfg(feature = "dummynet-control")]
     pub(super) stopping: std::sync::atomic::AtomicBool,
     #[cfg(feature = "dummynet-control")]
     pub(super) writer: std::sync::Mutex<Option<super::control::Writer>>,
+}
+
+#[cfg(feature = "dummynet-control")]
+impl Platform {
+    pub(crate) fn set_control_rate(
+        &self,
+        target: &ShaperTarget,
+        kbps: f64,
+        sampled: Option<std::time::Instant>,
+    ) -> anyhow::Result<bool> {
+        self.apply(target, kbps, sampled)
+            .inspect_err(|_| self.write_failure.notify_one())
+    }
 }
 
 impl PlatformOps for Platform {
@@ -132,18 +184,6 @@ impl PlatformOps for Platform {
             rx_bytes: ifmd.ifmd_data.ifi_ibytes,
             tx_bytes: ifmd.ifmd_data.ifi_obytes,
         })
-    }
-
-    async fn set_rate(
-        &self,
-        _target: &ShaperTarget,
-        _bandwidth_kbit: u64,
-        _dry_run: bool,
-    ) -> Result<(), Self::ShaperError> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "dummynet control is unavailable",
-        ))
     }
 
     async fn validate_shaper(&self, target: &ShaperTarget) -> Result<(), Self::ShaperError> {

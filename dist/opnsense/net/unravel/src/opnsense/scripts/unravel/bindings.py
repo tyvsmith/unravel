@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Resolve saved queue rules and compare them to read-only IPFW and dummynet listings."""
 
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address
 import re
 
 from modules.addons.template_helpers import Helpers
@@ -47,7 +47,7 @@ def resolve(data):
     wan = settings['interface']
     interface = device(data, wan)
     require(settings['protocol'] in ('icmp-echo', 'icmp-timestamps', 'irtt')
-            and settings['law'] in ('sqma', 'cake'), 'invalid_settings')
+            and settings['law'] in ('sqma', 'sqma_fast', 'cake'), 'invalid_settings')
     hosts = settings['reflectors'].split(',')
     require(3 <= len(hosts) <= 6 and len(set(hosts)) == len(hosts), 'invalid_reflectors')
     for host in hosts:
@@ -79,7 +79,7 @@ def resolve(data):
         pipe = lookup(queue['pipe'], 'pipe', pipes)
         expected = settings[direction + '_scheduler']
         require(expected in ('fq_codel', 'cake') and pipe['scheduler'] == 'fq_codel'
-                and pipe.get('mask') == 'none' and not pipe.get('delay'), 'unsupported_pipe')
+                and pipe.get('mask') == 'none' and (pipe.get('delay') or '0') in ('0', '1'), 'unsupported_pipe')
         require(queue['mask'] in ('none', 'src-ip', 'dst-ip'), 'unsupported_mask')
         require(all(item == queue or item['pipe'] != pipe['@uuid'] for item in queues), 'shared_pipe')
         require(all(item == rule or item.get('enabled') != '1'
@@ -115,60 +115,6 @@ def resolve(data):
         require(len(targets) == 2 and all(t['expected'] == 'cake' and t['cake'] for t in targets.values()),
                 'control_requires_cake_pair')
     return dict(mode='control' if control else 'monitor', settings=settings, interface=interface, hosts=hosts, targets=targets)
-
-
-def reflector_routes(table, plan):
-    """An isolated FIB may have only explicit routes. Never infer absence from a failed lookup."""
-    rows = [line.split() for line in table.splitlines() if line.strip()]
-    require(table.endswith('\n') and len(rows) > 3
-            and rows[0] in (['Routing', 'tables'], ['Routing', 'tables', '(fib:', '0)'])
-            and rows[1] == ['Internet:']
-            and rows[2] == ['Destination', 'Gateway', 'Flags', 'Netif', 'Expire'], 'route_unknown')
-    routes = {}
-    try:
-        for row in rows[3:]:
-            require(len(row) == 4 or (len(row) == 5 and row[4].isdigit()), 'route_unknown')
-            destination, gateway, flags, interface = row[:4]
-            network = IPv4Network('0.0.0.0/0' if destination == 'default' else destination)
-            if not re.fullmatch(r'link#[0-9]+', gateway):
-                IPv4Address(gateway)
-            require(re.fullmatch(r'[A-Za-z123]+', flags) and re.fullmatch(r'[\w.-]+', interface),
-                    'route_unknown')
-            routes.setdefault(network, []).append((interface, flags, gateway))
-    except ValueError as exc:
-        raise Rejected('route_unknown') from exc
-
-    default = IPv4Network('0.0.0.0/0')
-    selected = {'default': default} if default in routes else {}
-    for host in plan['hosts']:
-        address = IPv4Address(host)
-        matches = [network for network in routes if address in network]
-        require(matches, 'route_missing')
-        selected[host] = max(matches, key=lambda network: network.prefixlen)
-    gateways = {}
-    for host, network in selected.items():
-        require(len(routes[network]) == 1, 'route_ambiguous')
-        interface, flags, gateway = routes[network][0]
-        require(interface == plan['interface'], 'route_mismatch')
-        require('U' in flags and not set(flags).intersection('RBb'), 'route_rejected')
-        gateways[host] = gateway
-    return gateways
-
-
-def check_route(route, host, gateway, interface):
-    def values(key):
-        return re.findall(r'^[ \t]*' + key + r':[ \t]*(\S+)[ \t]*$', route, re.M)
-
-    targets = ('default', '0.0.0.0') if host == 'default' else (host,)
-    require(len(values('route to')) == 1 and values('route to')[0] in targets
-            and values('fib') in ([], ['0']), 'route_unknown')
-    require(values('interface') == [interface], 'route_mismatch')
-    if not gateway.startswith('link#'):
-        require(values('gateway') == [gateway], 'route_mismatch')
-    flags = values('flags')
-    require(len(flags) == 1 and re.fullmatch(r'<[A-Z0-9_,]+>', flags[0]), 'route_unknown')
-    flags = set(flags[0][1:-1].split(','))
-    require('UP' in flags and not flags.intersection(('REJECT', 'BLACKHOLE', 'BROADCAST')), 'route_rejected')
 
 
 def check_rule(target, lines):

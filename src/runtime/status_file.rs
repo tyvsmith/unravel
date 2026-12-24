@@ -14,7 +14,10 @@ use std::{
     fs::{DirBuilder, File},
     io::Write,
     os::{fd::OwnedFd, unix::fs::DirBuilderExt},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::watch, time};
@@ -33,11 +36,16 @@ fn snapshot(
         .clamp(PERIOD, Duration::from_secs(3));
     let (mode, commands, rates) = ("monitor", [None::<u32>; 2], [None::<u32>; 2]);
     #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
-    let (mode, commands, rates) = if runtime.dry_run {
-        (mode, commands, rates)
+    let (mode, commands, rates, session) = if runtime.dry_run {
+        (mode, commands, rates, None)
     } else {
-        let (commands, rates) = runtime.platform.control_status()?;
-        ("control", commands, rates.map(Some))
+        let status = runtime.platform.control_status()?;
+        (
+            "control",
+            status.commands,
+            status.rates.map(Some),
+            Some(status.session),
+        )
     };
     let traffic = runtime.traffic();
     let now = Instant::now();
@@ -73,7 +81,7 @@ fn snapshot(
             .filter(|t| t.assignment.role == MeasurementRole::Active)
             .count()
     });
-    Ok(json!({
+    let sample = json!({
         "version": 1, "instance": "unravel", "mode": mode, "seq": seq,
         "timestamp_ms": timestamp.as_millis(),
         "sample_age_ms": traffic.map(|t| now.duration_since(t.sampled_at).as_millis()),
@@ -82,9 +90,28 @@ fn snapshot(
         "download": direction(Direction::Download),
         "upload": direction(Direction::Upload),
         "reason": null, "last_error": null,
-    }))
+    });
+    #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+    if let Some(ids) = session {
+        let mut sample = sample;
+        // Distinguish a brief missed evaluation from a sustained SQMA outage.
+        sample["delay_outage"] = json!(
+            seq >= 30
+                && [Direction::Download, Direction::Upload]
+                    .into_iter()
+                    .all(|dir| runtime
+                        .shaper(dir)
+                        .and_then(|s| s.delay().latest)
+                        .is_none_or(|d| now.saturating_duration_since(d.reported_at)
+                            >= Duration::from_secs(30)))
+        );
+        sample["control_session"] = json!(format!("{:08x}{:08x}", ids[0], ids[1]));
+        return Ok(sample);
+    }
+    Ok(sample)
 }
 
+#[derive(Debug)]
 pub(crate) struct StatusFile {
     dir: OwnedFd,
     owner: (u32, u32),
@@ -92,16 +119,16 @@ pub(crate) struct StatusFile {
     law_interval: Duration,
 }
 
-// Move cleanup with the in-flight publish so cancellation cannot leave a
-// late snapshot behind. Only an abrupt exit should leave crash evidence.
-struct Publisher {
+// The writer and any in-flight publish must both finish before unlinking.
+#[derive(Debug)]
+pub(crate) struct Publisher {
     file: StatusFile,
-    control: bool,
+    pub(crate) clear: AtomicBool,
 }
 
 impl Drop for Publisher {
     fn drop(&mut self) {
-        if self.control
+        if self.clear.load(Ordering::Acquire)
             && let Err(err) = fs::unlinkat(&self.file.dir, NAME, AtFlags::empty())
             && err != Errno::NOENT
         {
@@ -195,27 +222,25 @@ impl StatusFile {
     }
 
     pub(crate) async fn run(self, runtime: Arc<Runtime>) -> anyhow::Result<()> {
-        let mut publisher = Publisher {
+        let mut publisher = Arc::new(Publisher {
             file: self,
-            control: runtime.native_control(),
-        };
+            clear: AtomicBool::new(runtime.native_control()),
+        });
+        #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
+        if runtime.native_control() {
+            runtime.platform.attach_publisher(Arc::clone(&publisher))?;
+        }
         let mut ticker = time::interval(PERIOD);
         ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        let session = publisher
-            .control
-            .then(|| format!("{:016x}", fastrand::u64(..)));
         let mut seq = 0;
         loop {
             ticker.tick().await;
-            let mut sample = snapshot(
+            let sample = snapshot(
                 &runtime,
                 &publisher.file.applied.borrow(),
                 seq,
                 publisher.file.law_interval,
             )?;
-            if let Some(id) = &session {
-                sample["control_session"] = json!(id);
-            }
             let bytes = serde_json::to_vec(&sample)?;
             // Only one write in flight. Aborting the worker never waits on disk
             // or leaves the runtime's metrics sender in the blocking pool.

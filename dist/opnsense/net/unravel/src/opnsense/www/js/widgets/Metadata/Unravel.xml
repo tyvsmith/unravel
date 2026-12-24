@@ -28,6 +28,7 @@
             <reason_scheduler_fallback>Scheduler fallback</reason_scheduler_fallback>
             <reason_service_stopped>Service stopped</reason_service_stopped>
             <reason_stale>Stale sample</reason_stale>
+            <reason_delay_unavailable>No recent SQMA delay measurements</reason_delay_unavailable>
             <reason_quorum_unknown>Reflector quorum unknown</reason_quorum_unknown>
             <reason_quorum_lost>Reflector quorum lost</reason_quorum_lost>
             <reason_heartbeat_gap>Heartbeat gap</reason_heartbeat_gap>

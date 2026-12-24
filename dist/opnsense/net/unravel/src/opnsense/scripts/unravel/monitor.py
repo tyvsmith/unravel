@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import selectors
 import signal
 import stat
@@ -22,9 +21,7 @@ from xml.etree.ElementTree import ParseError
 
 sys.path.insert(0, '/usr/local/opnsense/service')
 from modules import config
-from bindings import (DIRECTIONS, Rejected, check_route, check_rule,
-                      reflector_routes, require, resolve)
-from snapshot import private_file, project, read_snapshot, unique_fields
+from bindings import DIRECTIONS, Rejected, check_rule, require, resolve
 
 
 CONFIG = Path('/usr/local/etc/unravel.toml')
@@ -36,9 +33,10 @@ SNAPSHOT = RUN / 'status.json'
 PID = '/var/run/unravel.pid'
 LOCK = '/var/run/unravel.lock'
 CAKE_LOCK = Path('/var/run/cake-dnctl.lock')
-BINDING = '/usr/local/bin/unravel'
+DAEMON = '/usr/local/bin/unravel'
 LAW = Path('/usr/local/share/unravel/cake.lua')
 RC = ['/usr/sbin/service', 'unravel']
+WAN_LOSS = {'route_changed', 'route_missing', 'route_mismatch', 'route_rejected', 'route_ambiguous'}
 TRANSIENT = {'busy', 'timeout', 'inspection_failed', 'status_failed', 'output_limit', 'route_unknown'}
 # Allow the rc.d supervisor its full five seconds plus service(8) overhead.
 STOP_TIMEOUT = 6
@@ -69,6 +67,49 @@ def command(argv, timeout=0.4, allowed=(0,), error='inspection_failed'):
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+
+
+def private_file(path, limit=16384):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        meta = os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == meta.st_gid == 0 and meta.st_nlink == 1
+                and stat.S_IMODE(meta.st_mode) == 0o600, 'unsafe_file')
+        data = stream.read(limit + 1)
+        require(len(data) <= limit, 'oversized_file')
+        return data
+
+
+def unique_fields(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), 'invalid_snapshot')
+    return obj
+
+
+def watchdog(op, **fields):
+    # Keep private session data off the process command line.
+    try:
+        reply = subprocess.run([DAEMON, '--watchdog'], input=json.dumps(dict(op=op, **fields)).encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=0.4, check=True)
+        result = json.loads(reply.stdout)
+        require(isinstance(result, dict), 'inspection_failed')
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise Rejected('inspection_failed') from exc
+    if 'error' in result:
+        raise Rejected(result['error'])
+    return result
+
+
+def fault(reason):
+    if reason in WAN_LOSS:
+        return 'wan'
+    return 'transient' if reason in TRANSIENT else 'other'
+
+
+def sample(plan, purpose):
+    raw = private_file(SNAPSHOT).decode('utf-8')
+    return watchdog('snapshot', sample=raw, mode=plan['mode'], directions=list(plan['targets']),
+                    law=plan['settings']['law'], purpose=purpose)
 
 
 def read_plan():
@@ -109,12 +150,12 @@ def managed_config():
 
 
 def inspect_routes(plan):
-    _, table = command(['/usr/bin/netstat', '-rn', '-f', 'inet', '-F', '0'], error='route_unknown')
-    routes = reflector_routes(table, plan)
-    for address, gateway in routes.items():
-        _, route = command(['/sbin/route', '-n', 'get', '-inet', address, '-fib', '0'], error='route_unknown')
-        check_route(route, address, gateway, plan['interface'])
-    return fingerprint(routes)
+    _, output = command([DAEMON, '--routes', plan['interface'], json.dumps(plan['hosts'])],
+                        3, error='route_unknown')
+    result = json.loads(output)
+    if 'error' in result:
+        raise Rejected(result['error'])
+    return fingerprint(result['routes'])
 
 
 def inspect_rules(plan):
@@ -139,34 +180,36 @@ def recheck(plan, routes):
         inspect_rules(plan)
 
 
-def binding(pipe, queue, error='inspection_failed'):
+def bindings(pairs, error='inspection_failed'):
     try:
-        _, result = command([BINDING, '--binding', str(pipe), str(queue)], error=error)
+        _, output = command([DAEMON, '--bindings', json.dumps(pairs)], error=error)
+        rows = json.loads(output)
+        require([[r['pipe'], r['queue']] for r in rows] == pairs, error)
+        return rows
     except FileNotFoundError as exc:
         raise Rejected('binding_unavailable') from exc
-    fields = result.split()
-    require(len(fields) == 4 and fields[3].isdigit(), error)
-    return fields
+    except (ValueError, TypeError, KeyError) as exc:
+        raise Rejected(error) from exc
 
 
 def preflight(plan):
     """Explicit actions check topology only. Scheduler parameters have no safe live query."""
-    routes = inspect_routes(plan)
     command(['/sbin/kldstat', '-q', '-m', 'dummynet'], error='module_missing')
     targets = plan['targets'].values()
     with cake_lock():
         inspect_rules(plan)
-        for target in targets:
-            scheduler, mask, weight, _ = binding(target['pipe'], target['queue'])
+        rows = bindings([[t['pipe'], t['queue']] for t in targets])
+        for target, row in zip(targets, rows, strict=True):
+            scheduler = row['scheduler']
+            require(row['delay_ms'] == int(target['pipe_config'].get('delay') or 0), 'unsupported_pipe')
             if scheduler == 'FQ_CODEL' and (target['expected'] == 'cake' or target['cake']):
                 raise Rejected('scheduler_fallback')
             require(scheduler == target['expected'].upper(), 'scheduler_mismatch')
             require(scheduler != 'CAKE' or target['cake'], 'override_mismatch')
-            require(mask == target['queue_config']['mask'], 'mask_mismatch')
-            require(weight == target['queue_config']['weight'], 'queue_mismatch')
+            require(row['mask'] == target['queue_config']['mask'], 'mask_mismatch')
+            require(str(row['weight']) == target['queue_config']['weight'], 'queue_mismatch')
     if any(target['expected'] == 'cake' for target in targets):
         command(['/sbin/kldstat', '-q', '-m', 'dn_cake'], error='module_missing')
-    return routes
 
 
 def running():
@@ -238,7 +281,8 @@ def status(diagnostics=False):
             # Polling never inspects dummynet. Stop verifies the original base rates.
             raise Rejected('recovery_required' if not process and record.get('rates') else 'startup_uncertain')
         if record and not process:
-            result.update(health='suspended', reason='recovery_required' if record.get('rates') else 'unexpected_exit')
+            fallback = 'recovery_required' if record.get('rates') else 'unexpected_exit'
+            result.update(health='suspended', reason=record.get('paused', fallback))
             return result
         _, plan = read_plan()
         result['enabled'] = bool(plan)
@@ -247,7 +291,6 @@ def status(diagnostics=False):
             return result
         if not record:
             result['mode'] = plan['mode']
-        healthy = 'controlling' if result['mode'] == 'control' else 'monitoring'
         if not process:
             result.update(health='stopped', reason='service_stopped')
             return result
@@ -262,20 +305,14 @@ def status(diagnostics=False):
             require(record['routes'] == inspect_routes(plan), 'route_changed')
             with cake_lock():
                 result['counters'] = inspect_rules(plan)
-        read_snapshot(SNAPSHOT, plan['targets'], result)
-        sample = result['snapshot']
-        if sample is None:
-            result.update(health='degraded', reason=result['snapshot_state'])
-        elif result['age_ms'] > 2000:
-            result.update(health='degraded', reason='heartbeat_gap')
-        elif sample['last_error']:
-            result.update(health='degraded', reason='daemon_error')
-        elif sample['reflectors_healthy'] is None:
-            result.update(health=healthy, reason='quorum_unknown')
-        elif sample['reflectors_healthy'] < 3:
-            result.update(health='degraded', reason='quorum_lost')
-        else:
-            result.update(health=healthy, reason='ok')
+        try:
+            result.update(sample(plan, {'status': record.get('control_session')}))
+        except FileNotFoundError:
+            result.update(health='degraded', reason='missing')
+        except (Rejected, KeyError, OSError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+            if isinstance(exc, Rejected) and reason(exc) in TRANSIENT:
+                raise
+            result.update(health='degraded', reason='invalid', snapshot_state='invalid')
     except (Rejected, OSError, ValueError, TypeError, IndexError, KeyError, subprocess.TimeoutExpired) as exc:
         result.update(health='suspended', reason=reason(exc), snapshot=None)
         if result['reason'] in TRANSIENT:
@@ -300,7 +337,11 @@ def stop_verified(process, candidate_digest=None):
 def require_stopped(error):
     # daemon(8) opens its pidfile before detaching. Also exclude an orphan without a supervisor.
     require(not os.path.lexists(PID), error)
-    command(['/bin/pgrep', '-U', 'root', '-x', 'unravel'], allowed=(1,), error=error)
+    # A concurrent status check uses the same executable. Never exempt a persistent process.
+    query = ['/bin/pgrep', '-U', 'root', '-x', 'unravel']
+    if command(query, allowed=(0, 1), error=error)[0] == 0:
+        time.sleep(0.1)
+        command(query, allowed=(1,), error=error)
 
 
 def base_rates(plan):
@@ -310,27 +351,22 @@ def base_rates(plan):
             for direction, target in plan['targets'].items()]
 
 
-def at_rates(rates):
-    # Check the session's original pipes even if the saved settings have changed.
+def at_static_rates(rates):
     if not rates:
         return True
-    matched = True
     require(len(rates) == 2, 'recovery_required')
     with cake_lock():
-        for pipe, queue, expected in rates:
-            scheduler, _, _, rate = binding(pipe, queue, error='recovery_required')
-            require(scheduler == 'CAKE' and int(rate) > 0, 'recovery_required')
-            if int(rate) != expected:
-                matched = False
-    return matched
+        rows = bindings([[pipe, queue] for pipe, queue, _ in rates], 'recovery_required')
+    require(all(r['scheduler'] == 'CAKE' and r['bps'] > 0 for r in rows), 'recovery_required')
+    return [r['bps'] for r in rows] == [bps for _, _, bps in rates]
 
 
 def require_static_rates(rates):
-    require(at_rates(rates), 'recovery_required')
+    require(at_static_rates(rates), 'recovery_required')
 
 
 def shaper_digest(data):
-    # Reload uses the rendered files. A pending GUI edit may exist only in config.xml.
+    # Check both applied files and pending GUI edits.
     saved = data['OPNsense']
     paths = ('/usr/local/etc/dnctl.conf', '/usr/local/etc/ipfw.rules',
              '/etc/rc.conf.d/dnctl', '/etc/rc.conf.d/ipfw')
@@ -340,57 +376,73 @@ def shaper_digest(data):
 
 def recovery_plan(record):
     data, plan = read_plan()
+    content = private_file(CONFIG)
     require(plan and fingerprint(plan) == record.get('plan')
             and shaper_digest(data) == record.get('shaper')
             and base_rates(plan) == record['rates']
-            and hashlib.sha256(private_file(CONFIG)).hexdigest() == record['file'],
+            and hashlib.sha256(content).hexdigest() == record['file'],
             'recovery_required')
     require_stopped('unowned_service')
-    return plan
+    return plan, content
 
 
-def require_last_rates(record, plan):
-    # Cron can take a minute to notice a crash. Never reload over a later edit.
-    raw = json.loads(private_file(SNAPSHOT), object_pairs_hook=unique_fields)
-    sample = project(raw, plan['targets'], 'control')
-    age = time.time_ns() // 1_000_000 - sample['timestamp_ms']
-    require(record.get('control_session') and raw.get('control_session') == record['control_session']
-            and 0 <= age <= 90000 and sample['last_error'] is None, 'recovery_required')
-    rates = [[target['pipe'], target['queue'], sample[direction]['verified_kbps'] * 1000]
-             for direction, target in plan['targets'].items()]
-    require(at_rates(rates), 'recovery_required')
+def check_package():
+    # Offline pkg add can leave a mismatched daemon installed.
+    _, package = command(['/usr/local/sbin/pkg-static', 'which', '-q', DAEMON], 3, error='package_mismatch')
+    require(package.strip() == Path(__file__).with_name('daemon.pkg').read_text().strip(), 'package_mismatch')
 
 
-def recover(record):
+def restore(record):
+    check_package()
+    plan, content = recovery_plan(record)
+    preflight(plan)
+    session = sample(plan, {'recover': record['control_session']})['session']
+    delays = [int(plan['targets'][d]['pipe_config'].get('delay') or 0) for d in DIRECTIONS]
+    request = json.dumps(dict(session=session, delay_ms=delays))
+    with TemporaryDirectory(dir=RUN) as directory:
+        candidate = Path(directory) / CONFIG.name
+        candidate.write_bytes(content)
+        recovery_plan(record)
+        record["restore_attempted"] = True
+        save_session(record)
+        command([DAEMON, '--restore', str(candidate), request], 3, error='recovery_required')
+
+
+def recover(record, restart=False):
     require_stopped('unowned_service')
-    attempted = record.get('reload_attempted')
     try:
-        if not at_rates(record['rates']):
-            require(not attempted, 'recovery_required')
-            plan = recovery_plan(record)
-            # Reject a monitor-only daemon installed since the crash.
-            command(['/usr/local/bin/unravel', '--instance', 'unravel', '--config',
-                     str(CONFIG), '--check-config'], 3, error='recovery_required')
-            # Never hold the shared CAKE lock across the wrapper's exclusive reload.
-            require(preflight(plan) == record['routes'], 'route_changed')
-            # Persist before dispatch. A timeout cannot tell us whether configd ran.
-            save_session(dict(record, reload_attempted=True))
-            require_last_rates(record, recovery_plan(record))
-            _, reply = command(['/usr/local/sbin/configctl', 'shaper', 'reload'], 7,
-                               error='recovery_required')
-            require(reply.strip() == 'OK', 'recovery_required')
-            attempted = True
-        if attempted:
-            require(preflight(recovery_plan(record)) == record['routes'], 'route_changed')
-        stop(None, record)
+        at_base = at_static_rates(record['rates'])
+        failure = None
+        if at_base and restart and 'restart_allowed' in record and not record.get('restore_attempted'):
+            try:
+                plan, _ = recovery_plan(record)
+                require(inspect_routes(plan) == record['routes'], 'route_changed')
+            except Rejected as exc:
+                failure = reason(exc)
+        action = watchdog('exit', at_base=at_base, control_session=record.get('control_session'),
+                          restart_allowed=record.get('restart_allowed') if restart else None,
+                          restore_attempted=record.get('restore_attempted', False), fault=fault(failure))['action']
+        require(action in ('restore', 'restore_once', 'pause', 'clear'), 'recovery_required')
+        pause = failure if action == 'pause' else None
+        if action in ('restore', 'restore_once'):
+            restore(record)
+            if action == 'restore_once':
+                pause = 'unexpected_exit'
+                record['restart_allowed'] = False
+        stop(None, record, pause)
     except Exception as exc:
-        if not record.get('reload_attempted'):
+        if isinstance(exc, BlockingIOError) and restart and not record.get('restore_attempted'):
+            return 'busy'
+        if not record.get('restore_attempted'):
             syslog.syslog(syslog.LOG_ERR, f"os-unravel static recovery failed ({reason(exc)})")
         raise Rejected('recovery_required') from exc
-    syslog.syslog(syslog.LOG_NOTICE, 'os-unravel verified static rates after exit, controller stopped')
+    if restart and not pause:
+        syslog.syslog(syslog.LOG_WARNING, 'os-unravel exited at static rates. Check bindings before manual Start.')
+    else:
+        syslog.syslog(syslog.LOG_NOTICE, 'os-unravel verified static rates after exit, controller stopped')
 
 
-def stop(process, record):
+def stop(process, record, pause=None):
     if process:
         require_owner(process, record)
         stop_verified(process)
@@ -398,11 +450,16 @@ def stop(process, record):
         require_stopped('unowned_service')
     else:
         return
-    if record:
+    # A paused session released its pipes after verifying static rates.
+    if record and not record.get('paused'):
         require_static_rates(record['rates'])
     check_directory(RUN)
     remove_snapshot()
-    if record:
+    if pause:
+        for key in ('pid', 'pidfile', 'control_session'):
+            record.pop(key, None)
+        save_session(dict(record, paused=pause))
+    elif record:
         SESSION.unlink()
 
 
@@ -439,17 +496,17 @@ def render(data, plan, directory):
     control = plan['mode'] == 'control'
     require(content.startswith(MANAGED) and toml['dry_run'] is (not control)
             and toml['network']['dummynet_control'] is control, 'unsafe_config')
-    law = {'name': 'sqma'}
     settings = plan['settings']
     if settings['law'] == 'cake':
+        require(toml['law'] == {'name': 'script', 'script': {'path': str(LAW)}}, 'unsafe_config')
         try:
             meta = LAW.lstat()
         except FileNotFoundError as exc:
             raise Rejected('law_unavailable') from exc
         require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022, 'law_unavailable')
-        law = {'name': 'script', 'script': {'path': str(LAW)}}
-    output = {'folder': str(STORE), 'status_file': True, 'suppress_statistics': True}
-    require(toml['law'] == law and toml['output'] == output, 'unsafe_config')
+    else:
+        require(toml['law']['name'] == 'sqma', 'unsafe_config')
+    require(toml['output']['status_file'] and toml['output']['folder'] == str(STORE), 'unsafe_config')
     network = {'dummynet_control': control, 'measurement_fib': 0}
     for direction in DIRECTIONS:
         target = plan['targets'].get(direction)
@@ -467,7 +524,7 @@ def render(data, plan, directory):
             'render_mismatch')
     content = b'# os-unravel sha256 ' + hashlib.sha256(content).hexdigest().encode() + b'\n' + content
     candidate.write_bytes(content)
-    command(['/usr/local/bin/unravel', '--instance', 'unravel', '--config', str(candidate), '--check-config'],
+    command([DAEMON, '--instance', 'unravel', '--config', str(candidate), '--check-config'],
             3, error='control_config_rejected' if control else 'invalid_config')
     return candidate, hashlib.sha256(content).hexdigest()
 
@@ -477,21 +534,19 @@ def wait_for_publisher(plan, since):
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         try:
-            raw = json.loads(private_file(SNAPSHOT).decode('utf-8'), object_pairs_hook=unique_fields)
-            sample = project(raw, plan['targets'], plan['mode'])
-            if since <= sample['timestamp_ms'] <= time.time_ns() // 1_000_000:
-                if plan['mode'] == 'control':
-                    session = raw.get('control_session')
-                    require(isinstance(session, str) and re.fullmatch('[0-9a-f]{16}', session), 'invalid_snapshot')
-                    return session
-                return None
+            publisher = sample(plan, 'start')
+            if since <= publisher['timestamp']:
+                return publisher['session']
         except FileNotFoundError:
             pass
+        except Rejected as exc:
+            if reason(exc) not in TRANSIENT:
+                raise
         time.sleep(0.1)
     raise Rejected('startup_timeout')
 
 
-def start(candidate, plan, digest, routes):
+def start(candidate, plan, digest, routes, restart_allowed):
     require(not os.path.lexists(SESSION), 'session_conflict')
     require_stopped('unowned_service')
     remove_snapshot()
@@ -520,7 +575,8 @@ def start(candidate, plan, digest, routes):
         require(running() == process and plan == current, 'startup_changed')
         require(hashlib.sha256(private_file(CONFIG)).hexdigest() == digest, 'config_changed')
         save_session(dict(process, plan=fingerprint(plan), routes=routes, file=digest, rates=pending['rates'],
-                          control_session=session, shaper=shaper_digest(data) if pending['rates'] else None))
+                          control_session=session, restart_allowed=restart_allowed,
+                          shaper=shaper_digest(data) if pending['rates'] else None))
     except Exception as exc:
         # An interrupted service command can leave a descendant still starting.
         if not process and reason(exc) == 'timeout':
@@ -534,22 +590,70 @@ def start(candidate, plan, digest, routes):
         raise
 
 
-def operate(action):
+def guard(record, retry):
+    if not record.get('rates'):
+        return 'checked'
+    if record.get('paused'):
+        try:
+            plan, _ = recovery_plan(record)
+            require_static_rates(record['rates'])
+            require(inspect_routes(plan) == record['routes'], 'route_changed')
+        except Exception as exc:
+            failure = reason(exc)
+            if failure in WAN_LOSS | TRANSIENT:
+                return failure
+            # Cancel resume on an operator edit or loss of ownership.
+            stop(None, record)
+            raise
+        return None  # Repeat the full normal startup checks.
+    process = running()
+    if not process:
+        return recover(record, restart=True) or 'recovered'
+    state = status(diagnostics=True)
+    failure = state['reason']
+    try:
+        action = watchdog('guard', health=state['health'], service=state['service'], fault=fault(failure),
+                          missing=state['snapshot'] is None, retry=retry,
+                          restart_allowed=record.get('restart_allowed'))['action']
+        require(action in ('checked', 'retry', 'pause', 'stop'), 'inspection_failed')
+    except (Rejected, KeyError):
+        # A broken helper must never leave an unverified controller running.
+        if not retry:
+            return 'inspection_failed'
+        action = 'pause' if 'restart_allowed' in record else 'stop'
+        failure = 'inspection_failed'
+    if action == 'checked':
+        return 'checked'
+    if action == 'retry':
+        return 'inspection_failed'
+    syslog.syslog(syslog.LOG_WARNING, f"os-unravel stopping controller ({failure})")
+    stop(process, record, failure if action == 'pause' else None)
+    return 'inspection_failed' if state['health'] == 'unknown' or failure in ('missing', 'stale', 'invalid') else failure
+
+
+def operate(action, retry=False):
     record = read_session()
     if 'previous' in record:
-        require(action in ('stop', 'remove'), 'startup_uncertain')
+        require(action in ('stop', 'remove', 'guard'), 'startup_uncertain')
         rollback_start(record)
+        if action == 'guard':
+            return 'recovered'
         if action == 'stop':
             return 'stopped'
         record = {}
-    if action in ('guard', 'remove') and record.get('rates') and not running():
-        recover(record)
-        if action == 'guard':
-            return 'recovered'
-        if not any(RUN.iterdir()):
-            RUN.rmdir()
+    # Cancel queued starts even if Stop subsequently needs operator recovery.
+    if action in ('stop', 'remove', 'boot') and record.get('paused'):
+        stop(None, record)
         record = {}
+    if action in ('stop', 'remove') and record.get('rates'):
+        record.pop('restart_allowed', None)
+        save_session(record)
     if action == 'remove':
+        if record.get('rates') and not running():
+            recover(record)
+            if not any(RUN.iterdir()):
+                RUN.rmdir()
+            record = {}
         if record or managed_config():
             stop(running(), record)
             if record and not any(RUN.iterdir()):
@@ -564,15 +668,9 @@ def operate(action):
         stop(running(), record)
         return 'stopped'
     if action == 'guard':
-        if record.get('rates'):
-            state = status(diagnostics=True)
-            if state['health'] == 'unknown':
-                return state['reason']
-            if state['health'] == 'suspended' and state['service'] == 'running':
-                syslog.syslog(syslog.LOG_WARNING, f"os-unravel stopping controller ({state['reason']})")
-                stop(running(), record)
-                return state['reason']
-        return 'checked'
+        result = guard(record, retry)
+        if result:
+            return result
 
     data, plan = read_plan()
     if action == 'boot':
@@ -588,23 +686,36 @@ def operate(action):
     if action == 'start':
         require(not process, 'already_running')
     require(not os.path.lexists(CONFIG) or managed_config(), 'unmanaged_config')
+    check_package()
     # A separate root prevents configctl template reload from replacing the checked file.
     with TemporaryDirectory(dir=CONFIG.parent) as directory:
         candidate, digest = render(data, plan, directory)
-        routes = preflight(plan)
+        routes = inspect_routes(plan)
+        preflight(plan)
         if not process:
-            if record:
+            rates = base_rates(plan)
+            if record and not record.get('paused') and record['rates'] != rates:
                 require_static_rates(record['rates'])
-            require_static_rates(base_rates(plan))
+            require_static_rates(rates)
         if action == 'validate':
             return 'valid'
+        if action == 'guard':
+            require(not process and routes == record['routes'] and digest == record['file'], 'startup_changed')
+            recovery_plan(record)
         prepare_directories()
         stop(process, record)
         require(plan == read_plan()[1], 'pending_apply')
         if process:
             recheck(plan, routes)
             require_static_rates(base_rates(plan))
-        start(candidate, plan, digest, routes)
+        try:
+            start(candidate, plan, digest, routes, restart_allowed=action != 'guard' or record['restart_allowed'])
+        except Exception as exc:
+            if action == 'guard' and reason(exc) in WAN_LOSS | TRANSIENT and not os.path.lexists(SESSION):
+                require_stopped('unowned_service')
+                require_static_rates(record['rates'])
+                save_session(record)
+            raise
     return 'started'
 
 
@@ -613,7 +724,7 @@ def main(action):
     if action in ('status', 'diagnostics'):
         return status(action == 'diagnostics')
     require(action in ('boot', 'validate', 'reconfigure', 'start', 'stop', 'guard', 'remove'), 'invalid_action')
-    retries = {"remove": 35, "guard": 1}.get(action, 0)
+    retries = {"remove": 35, "guard": 1, "stop": 8}.get(action, 0)
     for attempt in range(retries + 1):
         with open(LOCK, 'a') as lock:
             try:
@@ -622,7 +733,7 @@ def main(action):
                 if attempt == retries:
                     raise
             else:
-                result = operate(action)
+                result = operate(action, attempt > 0)
                 if action != 'guard' or result not in TRANSIENT:
                     return {'status': 'ok', 'reason': result}
                 if attempt:

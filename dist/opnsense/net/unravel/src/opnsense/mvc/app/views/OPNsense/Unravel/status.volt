@@ -51,7 +51,7 @@ $(function () {
     <div class="content-box-main">
         <p><strong>{{ lang._('unRAVEL') }}</strong> · <span id="health" role="status"></span></p>
         <p id="recovery" style="display:none">{{ lang._('If startup failed, use Stop on the Service page. If refused, have an administrator verify service ownership before using') }} <code>service unravel onestop</code>. {{ lang._('Then retry Stop.') }}</p>
-        <p id="rates" style="display:none">{{ lang._("Static rates need verification. Confirm the controller has exited. If rates are reduced, reapply the static shaper. Use Stop to verify both rates before restarting.") }}</p>
+        <p id="rates" style="display:none">{{ lang._("Select Stop to cancel automatic restart and check static rates. Before reapplying the shaper, confirm the controller has exited and both pipes still belong to this WAN. Then retry Stop.") }}</p>
         <p>{{ lang._('Sample, age and healthy reflectors') }} · <span id="sample"></span></p>
         <table class="table table-condensed">
             <thead><tr>
@@ -65,6 +65,6 @@ $(function () {
         </table>
         <p>{{ lang._('Queue, pipe and expected scheduler reflect the configuration checked at startup. Validate checks the queue, its mask and weight, and the scheduler type. Status does not poll scheduler parameters.') }}</p>
         <p>{{ lang._('In monitor mode proposals are simulations. Observed traffic includes WAN traffic the shaper may drop. Readback shows the last successful check. The current rate may differ.') }}</p>
-        <p>{{ lang._('Suspended means readings are hidden. If the service still shows running, stop it on the Service page to end rate control and probes.') }}</p>
+        <p>{{ lang._('Suspended means control needs attention. If the service still shows running, stop it on the Service page to end rate control and probes.') }}</p>
     </div>
 </div>

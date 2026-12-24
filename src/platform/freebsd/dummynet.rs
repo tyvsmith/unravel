@@ -34,6 +34,8 @@ const SCHED_NAME: std::ops::Range<usize> = 20..36;
 pub(super) struct Pipe {
     pub(super) scheduler: &'static str,
     pub(super) bandwidth: u32,
+    link_id: u32,
+    delay_ms: u32,
     profile: Option<[u8; 48]>,
     internal: [u8; FS_SIZE],
     children: HashSet<u32>,
@@ -114,10 +116,29 @@ fn request(buf: &mut [u8; REPLY_SIZE], kind: u8, number: u32) -> io::Result<&[u8
 }
 
 #[cfg(target_os = "freebsd")]
-pub(crate) fn binding(
+pub(super) fn bindings(query: &str) -> anyhow::Result<()> {
+    use std::num::NonZeroU16;
+    let pairs: Vec<[NonZeroU16; 2]> = serde_json::from_str(query)?;
+    anyhow::ensure!(
+        (1..=2).contains(&pairs.len()),
+        "expected one or two bindings"
+    );
+    if let [a, b] = pairs.as_slice() {
+        anyhow::ensure!(a[0] != b[0] && a[1] != b[1], "shared pipe or queue");
+    }
+    let replies = pairs
+        .into_iter()
+        .map(|[pipe, queue]| binding(pipe, queue))
+        .collect::<io::Result<Vec<_>>>()?;
+    println!("{}", serde_json::to_string(&replies)?);
+    Ok(())
+}
+
+#[cfg(target_os = "freebsd")]
+fn binding(
     pipe: std::num::NonZeroU16,
     queue: std::num::NonZeroU16,
-) -> io::Result<(&'static str, &'static str, u32, u32)> {
+) -> io::Result<serde_json::Value> {
     let base = inspect(pipe)?;
     let child = u32::from(queue.get());
     require_child(&base, child)?;
@@ -130,16 +151,25 @@ pub(crate) fn binding(
     // A visible reload invalidates the queue read. Identical recreation is undetectable.
     let after = inspect(pipe)?;
     require_child(&after, child)?;
-    if base.scheduler != after.scheduler || base.bandwidth != after.bandwidth {
+    if base.scheduler != after.scheduler
+        || base.bandwidth != after.bandwidth
+        || base.link_id != after.link_id
+        || base.delay_ms != after.delay_ms
+    {
         return Err(invalid("scheduler changed"));
     }
-    Ok((base.scheduler, mask, weight, base.bandwidth))
+    Ok(serde_json::json!({
+        "pipe": pipe, "queue": queue, "scheduler": base.scheduler,
+        "mask": mask, "weight": weight, "bps": base.bandwidth, "delay_ms": base.delay_ms,
+    }))
 }
 
 #[cfg(all(target_os = "freebsd", feature = "dummynet-control"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Topology {
     pub(super) child: u32,
+    pub(super) link_id: u32,
+    pub(super) delay_ms: u32,
     internal: [u8; FS_SIZE - 8],
     queue: [u8; FS_SIZE - 8],
 }
@@ -168,6 +198,8 @@ pub(super) fn topology(
     queue_config(reply, child, number)?;
     // Ignore dn_id.id (live queue count). The rest must survive each write.
     Ok(Topology {
+        link_id: base.link_id,
+        delay_ms: base.delay_ms,
         child,
         internal: base.internal[8..].try_into().unwrap(),
         queue: reply[16..8 + FS_SIZE].try_into().unwrap(),
@@ -178,12 +210,12 @@ pub(super) fn topology(
 fn control_link(reply: &[u8], kind: u8, id: u32, expected_bps: u32) -> io::Result<Pipe> {
     let observed = parse(reply, kind, id, REPLY_SIZE)?;
     // dn_link follows the reply header. config_link also replaces the
-    // delay, profile and burst, so reject them on either half of the pair.
+    // delay, profile and burst. Only preserve zero or one millisecond.
     if (kind == DN_SCH && observed.scheduler != "CAKE")
         || observed.profile.is_some()
         || observed.masked
         || observed.bandwidth != expected_bps
-        || reply[24..28] != [0; 4]
+        || observed.delay_ms > 1
         || reply[32..40] != [0; 8]
         || (kind == DN_LINK && !observed.children.is_empty())
     {
@@ -232,6 +264,12 @@ fn read_pair(number: u32, mut query: impl FnMut(u8, u32) -> io::Result<Pipe>) ->
     let fifo = query(DN_LINK, number + DN_MAX_ID)?;
     if base.bandwidth != fifo.bandwidth {
         return Err(invalid("base and FIFO bandwidths disagree"));
+    }
+    if base.link_id != fifo.link_id {
+        return Err(invalid("base and FIFO link IDs disagree"));
+    }
+    if base.delay_ms != fifo.delay_ms {
+        return Err(invalid("base and FIFO delays disagree"));
     }
     if base.profile != fifo.profile {
         return Err(invalid("base and FIFO profile headers disagree"));
@@ -358,6 +396,8 @@ fn parse(mut reply: &[u8], kind: u8, number: u32, capacity: usize) -> io::Result
     Ok(Pipe {
         scheduler,
         bandwidth: word(link, LINK_BANDWIDTH),
+        link_id: word(link, 4),
+        delay_ms: word(link, 16),
         profile,
         internal: fs.try_into().unwrap(),
         children,
@@ -457,6 +497,7 @@ mod tests {
             (4, "command capacity"),
             (16, "link ID"),
             (20, "bandwidth"),
+            (24, "delay"),
             (48, "flowset ID"),
             (56, "shared flowset queue size"),
             (124, "flowset parent"),
@@ -480,8 +521,15 @@ mod tests {
         let eligible = |bytes: &[u8]| control_link(bytes, 3, 42, 50_000_123);
         assert!(eligible(&base).is_err(), "FQ-CoDel can only be monitored");
         assert!(eligible(&changed).is_ok());
-        // Replacing a link would overwrite delay and burst or act on a stale rate.
-        for offset in [20, 24, 32, 192] {
+        changed[12] ^= 1;
+        assert!(pair(&changed, &fifo).is_err(), "only one link was replaced");
+        changed[12] ^= 1;
+        changed[24] = 1;
+        assert_eq!(eligible(&changed).unwrap().delay_ms, 1);
+        changed[24] = 2;
+        assert!(eligible(&changed).is_err());
+        changed[24] = 0;
+        for offset in [20, 32, 192] {
             changed[offset] ^= 1;
             assert!(eligible(&changed).is_err(), "unsafe link at {offset}");
             changed[offset] ^= 1;

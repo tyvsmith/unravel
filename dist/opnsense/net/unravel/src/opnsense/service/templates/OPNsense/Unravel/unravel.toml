@@ -15,6 +15,13 @@ name = "script"
 path = "/usr/local/share/unravel/cake.lua"
 {% else %}
 name = "sqma"
+{% if cfg.law == 'sqma_fast' %}
+[law.sqma]
+tick_interval = 0.1
+min_change_interval = 0.1
+download_delay_ms = 5.0
+upload_delay_ms = 5.0
+{% endif %}
 {% endif %}
 
 [network]

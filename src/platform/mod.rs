@@ -18,6 +18,12 @@ pub(crate) struct InterfaceStats {
     pub(crate) tx_bytes: u64,
 }
 
+// Only FreeBSD needs pipe identity in addition to the interface name.
+#[cfg(target_os = "freebsd")]
+type Target = ShaperTarget;
+#[cfg(not(target_os = "freebsd"))]
+type Target = str;
+
 pub(crate) trait PlatformOps {
     const MONITOR_BY_DEFAULT: bool = false;
 
@@ -40,16 +46,14 @@ pub(crate) trait PlatformOps {
 
     async fn read_stats(&self, interface: &str) -> Result<InterfaceStats, Self::StatsError>;
 
-    async fn validate_shaper(&self, target: &ShaperTarget) -> Result<(), Self::ShaperError>;
+    async fn validate_shaper(&self, target: &Target) -> Result<(), Self::ShaperError>;
 
-    async fn wire_packet_bytes(
-        &self,
-        target: &ShaperTarget,
-    ) -> Result<Option<u32>, Self::ShaperError>;
+    async fn wire_packet_bytes(&self, target: &Target) -> Result<Option<u32>, Self::ShaperError>;
 
+    #[cfg(not(target_os = "freebsd"))]
     async fn set_rate(
         &self,
-        target: &ShaperTarget,
+        target: &Target,
         bandwidth_kbit: u64,
         dry_run: bool,
     ) -> Result<(), Self::ShaperError>;
@@ -68,7 +72,7 @@ mod dummynet;
 mod imp;
 
 #[cfg(target_os = "freebsd")]
-pub(crate) use dummynet::binding;
+pub(crate) use imp::shaper_command;
 pub(crate) use imp::{Platform, warn_platform_limitations};
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]

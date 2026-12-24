@@ -34,13 +34,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<ExitCode> {
+    #[cfg(target_os = "freebsd")]
+    if platform::shaper_command(std::env::args().skip(1))? {
+        return Ok(ExitCode::SUCCESS);
+    }
     let (instance, config) = match parse_args(std::env::args().skip(1))? {
-        #[cfg(target_os = "freebsd")]
-        Mode::Binding(pipe, queue) => {
-            let (scheduler, mask, weight, rate) = platform::binding(pipe, queue)?;
-            println!("{scheduler} {mask} {weight} {rate}");
-            return Ok(ExitCode::SUCCESS);
-        }
         Mode::Run {
             instance,
             config,
@@ -89,9 +87,6 @@ fn main() -> anyhow::Result<ExitCode> {
 const USAGE: &str = "usage: unravel --instance <name> --config <path> [--check-config] | unravel --config-schema [--script <path>]";
 
 enum Mode {
-    /// Internal read-only query for the OPNsense plugin.
-    #[cfg(target_os = "freebsd")]
-    Binding(std::num::NonZeroU16, std::num::NonZeroU16),
     /// Run the named instance.
     Run {
         instance: String,
@@ -103,21 +98,12 @@ enum Mode {
 }
 
 /// Option values can also follow an `=`.
-fn parse_args(args: impl Iterator<Item = String>) -> anyhow::Result<Mode> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode> {
     let mut instance = None;
     let mut script = None;
     let mut config = None;
     let mut check = false;
     let mut config_schema = false;
-    let mut args = args.peekable();
-    #[cfg(target_os = "freebsd")]
-    if args.peek().is_some_and(|arg| arg == "--binding") {
-        args.next();
-        if let (Some(pipe), Some(queue), None) = (args.next(), args.next(), args.next()) {
-            return Ok(Mode::Binding(pipe.parse()?, queue.parse()?));
-        }
-        anyhow::bail!("expected a pipe and queue ID");
-    }
     while let Some(arg) = args.next() {
         if arg == "--config-schema" {
             anyhow::ensure!(!config_schema, "--config-schema given more than once");

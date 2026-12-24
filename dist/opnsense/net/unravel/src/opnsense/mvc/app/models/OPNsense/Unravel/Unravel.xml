@@ -25,6 +25,7 @@
             <Required>Y</Required>
             <OptionValues>
                 <sqma>SQMA</sqma>
+                <sqma_fast>SQMA fast (experimental, 100 ms tick, 5 ms delay)</sqma_fast>
                 <cake>Bundled cake-autorate Lua (experimental)</cake>
             </OptionValues>
         </law>
