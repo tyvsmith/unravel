@@ -1,34 +1,47 @@
+{{ partial("OPNsense/Unravel/feedback") }}
 <script>
 $(function () {
     $('#actions button').on('click', function () {
+        const icon = $(this).find('i');
+        const original = icon.attr('class');
+        icon.attr('class', 'fa fa-fw fa-spinner fa-pulse');
         $('#actions button').prop('disabled', true);
-        $('#result').empty();
-        $('#recovery, #rates, #config, #package').hide();
+        $('#feedback').hide();
         ajaxCall('/api/unravel/service/' + this.id, {}, function (data, status) {
+            icon.attr('class', original);
             $('#actions button').prop('disabled', false);
-            $('#package').toggle(data?.reason === 'package_mismatch');
-            $('#config').toggle(data?.reason === 'control_config_rejected');
-            $('#rates').toggle(data?.reason === 'recovery_required');
-            $('#recovery').toggle(['startup_uncertain', 'unowned_service'].includes(data?.reason));
-            $('#result').text(status === 'success' ? data.status + ' · ' + data.reason
-                : "{{ lang._('Request failed. Check controller status before retrying.') }}");
+            showFeedback(status === 'success' ? data?.reason : null, status === 'success' && data?.status === 'ok');
         });
     });
 });
 </script>
-<div id="actions" class="content-box">
-    <div class="content-box-main">
-        <p class="alert alert-warning">{{ lang._('Do not run Validate, Start or Apply during any reload or teardown. Wait for the action to finish before reloading or removing services. These checks cannot prevent concurrent changes to dummynet.') }}</p>
-        <p>{{ lang._('Validate checks saved settings and live bindings. Apply starts or restarts an enabled controller and stops a disabled one. Start requires the controller to be stopped.') }}</p>
-        <p>{{ lang._('Start sends probes. Monitor mode leaves rates unchanged. Experimental rate control requires a compatible daemon and exclusive use of both pipes. Stop rate control before a planned shaper reload or os-cake Apply. Control can resume when the original WAN returns or after a verified crash recovery. Stop cancels a pending restart.') }}</p>
-        <button id="validate" type="button" class="btn btn-default">{{ lang._('Validate') }}</button>
-        <button id="reconfigure" type="button" class="btn btn-primary">{{ lang._('Apply') }}</button>
-        <button id="start" type="button" class="btn btn-default">{{ lang._('Start') }}</button>
-        <button id="stop" type="button" class="btn btn-default">{{ lang._('Stop') }}</button>
-        <span id="result" role="status"></span>
-        <p id="package" style="display:none">{{ lang._('Install the matching unRAVEL daemon version and package variant before starting.') }}</p>
-        <p id="config" style="display:none">{{ lang._('The daemon rejected rate control. Check the configured limits and whether this build supports control. Uncheck Control CAKE rates for monitor mode.') }}</p>
-        <p id="rates" style="display:none">{{ lang._('Confirm the controller has exited. Check both static rates and reapply the static shaper if needed. Then retry Stop.') }}</p>
-        <p id="recovery" style="display:none">{{ lang._('If startup failed, select Stop. If refused, have an administrator verify service ownership before using') }} <code>service unravel onestop</code>. {{ lang._('After the process and its pidfile are gone, select Stop again to finish recovery.') }}</p>
+<div id="actions">
+    <div class="tab-content content-box __mb">
+        <table class="table table-condensed table-hover table-striped table-responsive">
+            <thead><tr>
+                <th>{{ lang._('Name') }}</th>
+                <th>{{ lang._('Description') }}</th>
+                <th class="text-right">{{ lang._('Commands') }}</th>
+            </tr></thead>
+            <tbody><tr>
+                <td>unRAVEL</td>
+                <td>{{ lang._('WAN latency monitoring and adaptive shaping') }}</td>
+                <td class="text-right text-nowrap">
+                    <button type="button" id="start" class="btn btn-xs btn-default" title="{{ lang._('Start') }}" aria-label="{{ lang._('Start') }}"><i class="fa fa-play fa-fw"></i></button>
+                    <button type="button" id="stop" class="btn btn-xs btn-default" title="{{ lang._('Stop and cancel automatic restart') }}" aria-label="{{ lang._('Stop and cancel automatic restart') }}"><i class="fa fa-stop fa-fw"></i></button>
+                </td>
+            </tr></tbody>
+        </table>
     </div>
+    <section class="grid-bottom-reserve __mt">
+        <div class="alert content-box">
+            <button id="reconfigure" type="button" class="btn btn-primary __mr"><b>{{ lang._('Apply') }}</b><i class=""></i></button>
+            <button id="validate" type="button" class="btn btn-default __mr" title="{{ lang._('Check saved settings, WAN routes and live bindings without starting the service.') }}">{{ lang._('Validate') }}<i class=""></i></button>
+            {{ lang._('Apply starts or restarts an enabled service and stops a disabled one.') }}
+        </div>
+    </section>
+</div>
+<div class="alert alert-warning">
+    <i class="fa fa-exclamation-triangle fa-fw" aria-hidden="true"></i>
+    {{ lang._('Stop rate control before a shaper reload or os-cake Apply. Wait for service actions to finish before reloading or removing services.') }}
 </div>
