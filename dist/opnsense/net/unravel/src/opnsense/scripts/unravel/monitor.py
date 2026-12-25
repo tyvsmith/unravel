@@ -5,9 +5,12 @@
 from contextlib import contextmanager
 import fcntl
 import hashlib
+from ipaddress import IPv4Network, IPv4Address
 import json
+import math
 import os
 from pathlib import Path
+import re
 import selectors
 import signal
 import stat
@@ -86,30 +89,77 @@ def unique_fields(pairs):
     return obj
 
 
-def watchdog(op, **fields):
-    # Keep private session data off the process command line.
+def sample(plan):
     try:
-        reply = subprocess.run([DAEMON, '--watchdog'], input=json.dumps(dict(op=op, **fields)).encode(),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=0.4, check=True)
-        result = json.loads(reply.stdout)
-        require(isinstance(result, dict), 'inspection_failed')
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise Rejected('inspection_failed') from exc
-    if 'error' in result:
-        raise Rejected(result['error'])
-    return result
+        return project_sample(plan)
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise Rejected('invalid_snapshot') from exc
 
 
-def fault(reason):
-    if reason in WAN_LOSS:
-        return 'wan'
-    return 'transient' if reason in TRANSIENT else 'other'
+def project_sample(plan):
+    raw = json.loads(private_file(SNAPSHOT).decode(), object_pairs_hook=unique_fields)
+    invalid = 'invalid_snapshot'
+    mode = plan['mode']
+    control = mode == 'control'
+    require(type(raw['version']) is int and raw['version'] == 1
+            and raw['instance'] == 'unravel' and raw['mode'] == mode, invalid)
+    for field in ('seq', 'timestamp_ms', 'sample_age_ms', 'reflectors_total'):
+        value = raw[field]
+        if value is not None or field in ('seq', 'timestamp_ms'):
+            require(type(value) is int and 0 <= value < 2**53, invalid)
+    require(raw['reflectors_total'] is None or raw['reflectors_total'] <= 6, invalid)
+    session = raw.get('control_session')
+    if control:
+        require(isinstance(session, str) and re.fullmatch('[0-9a-f]{16}', session), invalid)
+    outage = raw.get('delay_outage', False)
+    require(type(outage) is bool, invalid)
+    elapsed = time.time_ns() // 1_000_000 - raw['timestamp_ms']
+    require(elapsed >= 0, invalid)
+    # Allowlist public readings. Session markers stay private.
+    sample = {k: raw[k] for k in ('version', 'instance', 'mode', 'seq', 'timestamp_ms',
+                                  'sample_age_ms', 'reflectors_total')}
+    sample.update(reflectors_healthy=None, reason=None, last_error=None)
+    for direction in DIRECTIONS:
+        entry = raw[direction]
+        sample[direction] = None
+        if direction not in plan['targets']:
+            require(entry is None, invalid)
+            continue
+        values = {}
+        for field in ('commanded_kbps', 'verified_kbps'):
+            value = entry[field]
+            if control and (field == 'verified_kbps' or value is not None):
+                require(type(value) is int and 1 <= value <= 4294967, invalid)
+            else:
+                require(value is None, invalid)
+            values[field] = value
+        for field in ('observed_kbps', 'proposed_kbps', 'excess_delay_ms'):
+            value = entry[field]
+            if value is not None:
+                require(type(value) in (int, float) and math.isfinite(value)
+                        and (field == 'excess_delay_ms' or value >= 0), invalid)
+            values[field] = value
+        sample[direction] = values
+    return sample, session, elapsed, outage
 
 
-def sample(plan, purpose):
-    raw = private_file(SNAPSHOT).decode('utf-8')
-    return watchdog('snapshot', sample=raw, mode=plan['mode'], directions=list(plan['targets']),
-                    law=plan['settings']['law'], purpose=purpose)
+def readings(plan, expected):
+    data, session, elapsed, outage = sample(plan)
+    control = plan['mode'] == 'control'
+    require(not control or session == expected, 'invalid_snapshot')
+    age = data['sample_age_ms']
+    if age is not None:
+        age += elapsed
+    if age is None or age > 3000:
+        return dict(snapshot_state='stale', age_ms=age, health='degraded', reason='stale')
+    health, why = ('controlling' if control else 'monitoring'), 'ok'
+    if age > 2000:
+        health, why = 'degraded', 'heartbeat_gap'
+    elif (plan['settings']['law'] in ('sqma', 'sqma_fast') and data['seq'] > 12
+          and all(data[d]['excess_delay_ms'] is None for d in plan['targets'])):
+        health = 'suspended' if control and outage else 'degraded'
+        why = 'delay_unavailable'
+    return dict(snapshot_state='fresh', snapshot=data, age_ms=age, health=health, reason=why)
 
 
 def read_plan():
@@ -150,12 +200,58 @@ def managed_config():
 
 
 def inspect_routes(plan):
-    _, output = command([DAEMON, '--routes', plan['interface'], json.dumps(plan['hosts'])],
-                        3, error='route_unknown')
-    result = json.loads(output)
-    if 'error' in result:
-        raise Rejected(result['error'])
-    return fingerprint(result['routes'])
+    # Reject ambiguous longest matches before asking the kernel for each route.
+    _, output = command(['/usr/bin/netstat', '--libxo', 'json', '-rn', '-f', 'inet', '-F', '0'],
+                        timeout=1, error='route_unknown')
+    routes = {}
+    try:
+        family, = json.loads(output)['statistics']['route-information']['route-table']['rt-family']
+        require(family['address-family'] == 'Internet', 'route_unknown')
+        for row in family['rt-entry']:
+            dest = row['destination']
+            network = IPv4Network('0.0.0.0/0' if dest == 'default' else dest)
+            routes[network] = None if network in routes else row
+        require(routes, 'route_unknown')
+        selected = {}
+        default = IPv4Network('0.0.0.0/0')
+        hosts = (['default'] if default in routes else []) + plan['hosts']
+        for host in hosts:
+            key = default
+            if host != 'default':
+                addr = IPv4Address(host)
+                key = max((n for n in routes if addr in n), key=lambda n: n.prefixlen, default=None)
+            require(key is not None, 'route_missing')
+            row = routes[key]
+            require(row is not None, 'route_ambiguous')
+            require(row['interface-name'] == plan['interface'], 'route_mismatch')
+            flags = row['flags']
+            require(re.fullmatch('[a-zA-Z123]+', flags), 'route_unknown')
+            require('U' in flags and not set('RBb').intersection(flags), 'route_rejected')
+            gateway = row['gateway']
+            if not re.fullmatch(r'link#\d+', gateway):
+                IPv4Address(gateway)
+            selected[host] = gateway
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Rejected('route_unknown') from exc
+
+    for host, gateway in selected.items():
+        _, text = command(['/sbin/route', '-n', 'get', '-inet', host, '-fib', '0'], error='route_unknown')
+        fields = {}
+        for line in text.splitlines():
+            key, sep, value = line.partition(':')
+            if sep:
+                require(key.strip() not in fields, 'route_unknown')
+                fields[key.strip()] = value.strip()
+        target = fields.get('route to')
+        require(target == host or (host == 'default' and target == '0.0.0.0'), 'route_unknown')
+        require(fields.get('fib', '0') == '0', 'route_unknown')
+        require(fields.get('interface') == plan['interface'] and
+                (gateway.startswith('link#') or fields.get('gateway') == gateway), 'route_mismatch')
+        flags = fields.get('flags', '')
+        require(re.fullmatch('<[A-Z0-9_,]+>', flags), 'route_unknown')
+        names = flags[1:-1].split(',')
+        require('UP' in names and not {'REJECT', 'BLACKHOLE', 'BROADCAST'}.intersection(names), 'route_rejected')
+    return fingerprint(selected)
 
 
 def inspect_rules(plan):
@@ -306,12 +402,10 @@ def status(diagnostics=False):
             with cake_lock():
                 result['counters'] = inspect_rules(plan)
         try:
-            result.update(sample(plan, {'status': record.get('control_session')}))
+            result.update(readings(plan, record.get('control_session')))
         except FileNotFoundError:
             result.update(health='degraded', reason='missing')
-        except (Rejected, KeyError, OSError, TypeError, ValueError, OverflowError, RecursionError) as exc:
-            if isinstance(exc, Rejected) and reason(exc) in TRANSIENT:
-                raise
+        except (Rejected, OSError):
             result.update(health='degraded', reason='invalid', snapshot_state='invalid')
     except (Rejected, OSError, ValueError, TypeError, IndexError, KeyError, subprocess.TimeoutExpired) as exc:
         result.update(health='suspended', reason=reason(exc), snapshot=None)
@@ -337,11 +431,7 @@ def stop_verified(process, candidate_digest=None):
 def require_stopped(error):
     # daemon(8) opens its pidfile before detaching. Also exclude an orphan without a supervisor.
     require(not os.path.lexists(PID), error)
-    # A concurrent status check uses the same executable. Never exempt a persistent process.
-    query = ['/bin/pgrep', '-U', 'root', '-x', 'unravel']
-    if command(query, allowed=(0, 1), error=error)[0] == 0:
-        time.sleep(0.1)
-        command(query, allowed=(1,), error=error)
+    command(['/bin/pgrep', '-U', 'root', '-x', 'unravel'], allowed=(1,), error=error)
 
 
 def base_rates(plan):
@@ -396,7 +486,9 @@ def restore(record):
     check_package()
     plan, content = recovery_plan(record)
     preflight(plan)
-    session = sample(plan, {'recover': record['control_session']})['session']
+    _, session, elapsed, _ = sample(plan)
+    require(plan['mode'] == 'control' and session == record['control_session'] and elapsed <= 90000,
+            'recovery_required')
     delays = [int(plan['targets'][d]['pipe_config'].get('delay') or 0) for d in DIRECTIONS]
     request = json.dumps(dict(session=session, delay_ms=delays))
     with TemporaryDirectory(dir=RUN) as directory:
@@ -411,24 +503,25 @@ def restore(record):
 def recover(record, restart=False):
     require_stopped('unowned_service')
     try:
-        at_base = at_static_rates(record['rates'])
-        failure = None
-        if at_base and restart and 'restart_allowed' in record and not record.get('restore_attempted'):
+        pause = None
+        if not at_static_rates(record['rates']):
+            require(record.get('control_session') and not record.get('restore_attempted'), 'recovery_required')
+            restore(record)
+            if restart and record.get('restart_allowed') is True:
+                pause = 'unexpected_exit'
+                record['restart_allowed'] = False
+        elif (restart and 'restart_allowed' in record and record.get('control_session')
+              and not record.get('restore_attempted')):
+            # The sampler may exit at base before the WAN event arrives.
             try:
                 plan, _ = recovery_plan(record)
                 require(inspect_routes(plan) == record['routes'], 'route_changed')
             except Rejected as exc:
                 failure = reason(exc)
-        action = watchdog('exit', at_base=at_base, control_session=record.get('control_session'),
-                          restart_allowed=record.get('restart_allowed') if restart else None,
-                          restore_attempted=record.get('restore_attempted', False), fault=fault(failure))['action']
-        require(action in ('restore', 'restore_once', 'pause', 'clear'), 'recovery_required')
-        pause = failure if action == 'pause' else None
-        if action in ('restore', 'restore_once'):
-            restore(record)
-            if action == 'restore_once':
-                pause = 'unexpected_exit'
-                record['restart_allowed'] = False
+                if failure in TRANSIENT:
+                    raise
+                if failure in WAN_LOSS:
+                    pause = failure
         stop(None, record, pause)
     except Exception as exc:
         if isinstance(exc, BlockingIOError) and restart and not record.get('restore_attempted'):
@@ -534,14 +627,11 @@ def wait_for_publisher(plan, since):
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         try:
-            publisher = sample(plan, 'start')
-            if since <= publisher['timestamp']:
-                return publisher['session']
+            data, session, _, _ = sample(plan)
+            if since <= data['timestamp_ms']:
+                return session
         except FileNotFoundError:
             pass
-        except Rejected as exc:
-            if reason(exc) not in TRANSIENT:
-                raise
         time.sleep(0.1)
     raise Rejected('startup_timeout')
 
@@ -611,23 +701,15 @@ def guard(record, retry):
         return recover(record, restart=True) or 'recovered'
     state = status(diagnostics=True)
     failure = state['reason']
-    try:
-        action = watchdog('guard', health=state['health'], service=state['service'], fault=fault(failure),
-                          missing=state['snapshot'] is None, retry=retry,
-                          restart_allowed=record.get('restart_allowed'))['action']
-        require(action in ('checked', 'retry', 'pause', 'stop'), 'inspection_failed')
-    except (Rejected, KeyError):
-        # A broken helper must never leave an unverified controller running.
+    lost = state['health'] == 'degraded' and state['snapshot'] is None
+    if lost or state['health'] == 'unknown':
         if not retry:
             return 'inspection_failed'
-        action = 'pause' if 'restart_allowed' in record else 'stop'
-        failure = 'inspection_failed'
-    if action == 'checked':
+    elif state['health'] != 'suspended' or state['service'] != 'running':
         return 'checked'
-    if action == 'retry':
-        return 'inspection_failed'
+    pause = not lost and 'restart_allowed' in record and failure in WAN_LOSS | TRANSIENT
     syslog.syslog(syslog.LOG_WARNING, f"os-unravel stopping controller ({failure})")
-    stop(process, record, failure if action == 'pause' else None)
+    stop(process, record, failure if pause else None)
     return 'inspection_failed' if state['health'] == 'unknown' or failure in ('missing', 'stale', 'invalid') else failure
 
 

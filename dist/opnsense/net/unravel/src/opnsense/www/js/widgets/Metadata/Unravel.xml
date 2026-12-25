@@ -29,8 +29,6 @@
             <reason_service_stopped>Service stopped</reason_service_stopped>
             <reason_stale>Stale sample</reason_stale>
             <reason_delay_unavailable>No recent SQMA delay measurements</reason_delay_unavailable>
-            <reason_quorum_unknown>Reflector quorum unknown</reason_quorum_unknown>
-            <reason_quorum_lost>Reflector quorum lost</reason_quorum_lost>
             <reason_heartbeat_gap>Heartbeat gap</reason_heartbeat_gap>
             <reason_busy>Busy</reason_busy>
             <reason_unexpected_exit>Unexpected exit</reason_unexpected_exit>
@@ -39,7 +37,7 @@
             <reason_rule_mismatch>Rule mismatch</reason_rule_mismatch>
             <reason_queue_mismatch>Queue mismatch</reason_queue_mismatch>
             <reason_binding_unavailable>unRAVEL unavailable</reason_binding_unavailable>
-            <reflectors>Active reflectors</reflectors>
+            <reflectors>Assigned reflectors</reflectors>
             <download>Download</download>
             <upload>Upload</upload>
             <observed>Observed</observed>

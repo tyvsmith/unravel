@@ -11,27 +11,9 @@ use log::{info, warn};
 
 use crate::platform::{InterfaceStats, PlatformOps, ShaperTarget};
 
-#[path = "freebsd/routes.rs"]
-mod routes;
-#[path = "freebsd/watchdog.rs"]
-mod watchdog;
-
 /// Short-lived shaper operations use the same kernel checks as the daemon.
 pub(crate) fn shaper_command(mut args: impl Iterator<Item = String>) -> anyhow::Result<bool> {
     match args.next().as_deref() {
-        Some("--watchdog") if args.next().is_none() => watchdog::run()?,
-        Some("--routes") => {
-            let (Some(interface), Some(hosts), None) = (args.next(), args.next(), args.next())
-            else {
-                anyhow::bail!("expected interface and hosts")
-            };
-            let hosts: Vec<std::net::Ipv4Addr> = serde_json::from_str(&hosts)?;
-            let result = match routes::inspect(&interface, &hosts) {
-                Ok(routes) => serde_json::json!({"routes":routes}),
-                Err(error) => serde_json::json!({"error":error}),
-            };
-            println!("{result}");
-        }
         Some("--bindings") => {
             let (Some(query), None) = (args.next(), args.next()) else {
                 anyhow::bail!("expected --bindings query");

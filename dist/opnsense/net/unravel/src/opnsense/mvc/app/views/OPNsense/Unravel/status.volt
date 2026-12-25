@@ -21,7 +21,8 @@ $(function () {
     let expiry;
 
     function expire(reason) {
-        $('#panels, #suspended').hide();
+        $('#panels .sample, #simulation, #state').hide();
+        $('#directions td').text('—');
         showFeedback(reason);
     }
 
@@ -32,33 +33,37 @@ $(function () {
             clearTimeout(expiry);
             setTimeout(refresh, 1000);
             if (status !== 'success' || data?.version !== 1 || !['monitor', 'control'].includes(data.mode)) {
+                $('#service, #mode').text(labels.unknown);
+                $('#suspended').hide();
                 return expire('backend_unavailable');
             }
-            const sample = data.snapshot;
+            let sample = data.snapshot;
+            let problem;
             if (sample) {
+                const age = data.age_ms + Math.ceil(Math.max(performance.now() - requested, Date.now() - wall));
                 if (sample.mode !== data.mode || data.snapshot_state !== 'fresh' ||
                     !Number.isFinite(data.age_ms) || data.age_ms < 0) {
-                    return expire('invalid');
+                    problem = 'invalid';
+                } else if (age >= 3000) {
+                    problem = 'stale';
+                } else {
+                    expiry = setTimeout(() => expire('stale'), 3000 - age);
+                    $('#age').text(format(age, 'ms'));
+                    $('#reflectors').text(sample.reflectors_total ?? '—');
                 }
-                const age = data.age_ms + Math.ceil(Math.max(performance.now() - requested, Date.now() - wall));
-                if (age >= 3000) {
-                    return expire('stale');
-                }
-                expiry = setTimeout(() => expire('stale'), 3000 - age);
-                $('#age').text(format(age, 'ms'));
-                $('#reflectors').text(sample.reflectors_total ?? '—');
+                if (problem) sample = null;
             }
             $('#panels').show();
             $('#service').text(labels[data.service] ?? labels.unknown);
             $('#mode').text(data.enabled === false && data.service === 'stopped' ? '—' : labels[data.mode]);
+            $('#state').show();
             $('#health').text(labels[data.health] ?? labels.unknown);
             $('#state').toggleClass('label-success', ['monitoring', 'controlling'].includes(data.health))
                 .toggleClass('label-warning', ['degraded', 'suspended', 'unknown'].includes(data.health))
                 .toggleClass('label-default', ['disabled', 'stopped'].includes(data.health));
             $('#suspended').toggle(data.health === 'suspended' && data.service === 'running');
-            $('#quorum').toggle(data.reason === 'quorum_unknown');
             $('#panels .sample').toggle(Boolean(sample));
-            if (['ok', 'quorum_unknown', 'service_stopped', 'disabled'].includes(data.reason)) {
+            if (['ok', 'service_stopped', 'disabled'].includes(data.reason)) {
                 $('#feedback').hide();
             } else {
                 showFeedback(data.reason);
@@ -84,6 +89,7 @@ $(function () {
                 rows.append(row);
             }
             $('#traffic, #bindingDetails').toggle(bindings.children().length > 0);
+            if (problem) expire(problem);
         });
     }
     refresh();
@@ -125,7 +131,7 @@ $(function () {
                     <tbody>
                         <tr><td>{{ lang._('Service') }}</td><td id="service"></td></tr>
                         <tr><td>{{ lang._('Mode') }}</td><td id="mode"></td></tr>
-                        <tr class="sample"><td>{{ lang._('Active reflectors') }}</td><td><span id="reflectors"></span> <small id="quorum">{{ lang._('Quorum unknown') }}</small></td></tr>
+                        <tr class="sample"><td>{{ lang._('Assigned reflectors') }}</td><td><span id="reflectors"></span></td></tr>
                     </tbody>
                 </table>
             </div>

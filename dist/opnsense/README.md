@@ -11,8 +11,8 @@ a kernel module.
 
 ## Build and install
 
-Stop control before changing either package. Pair plugin 0.9 with
-unRAVEL 0.7.0.20261222_3. On `package_mismatch`, install the matching
+Stop control before changing either package. Pair plugin 0.10 with
+unRAVEL 0.7.0.20261222_4. On `package_mismatch`, install the matching
 version and variant, then retry Stop. A mismatched pair can stop the
 daemon but may fail to verify static rates. Removal still completes
 and warns if cleanup fails.
